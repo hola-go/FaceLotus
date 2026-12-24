@@ -1,0 +1,1417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FaceLotus</title>
+<style>
+  :root {
+    --bg: #0a0810;
+    --bg-input: #08060d;
+    --panel: #13101c;
+    --panel-soft: #191525;
+    --border: #261f36;
+    --border-soft: rgba(167, 139, 250, 0.20);
+    --text: #ded8e8;
+    --muted: #8b81a0;
+    --accent: #5b3a82;
+    --accent-hover: #6d4899;
+    --gold: #9b84c9;
+    --gold-soft: #b9a7de;
+    --purple: #4c2e70;
+    --purple-hover: #5d3a88;
+    --ok: #68a892;
+    --err: #c26d8a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    color: var(--text);
+    min-height: 100vh;
+    background: linear-gradient(180deg, #0e0b16 0%, var(--bg) 100%);
+  }
+  header {
+    padding: 13px 24px;
+    background: #100d18;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .header-left { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  header h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: #d8cfc6;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .vip-badge {
+    background: rgba(167, 139, 250, 0.14);
+    color: var(--gold-soft);
+    border: 1px solid rgba(167, 139, 250, 0.32);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  .nav-tabs { display: flex; gap: 6px; background: var(--bg-input); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+  .nav-tab {
+    padding: 7px 14px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: .18s ease;
+  }
+  .nav-tab:hover:not(.active) { color: var(--text); }
+  .nav-tab.active {
+    background: var(--accent);
+    color: #f0e8eb;
+    border-color: rgba(167, 139, 250, 0.32);
+  }
+  .status-pill {
+    font-size: 12px;
+    color: var(--gold-soft);
+    background: var(--bg-input);
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border-soft);
+  }
+  .layout { display: grid; grid-template-columns: 355px 1fr; gap: 20px; padding: 20px; max-width: 1620px; margin: 0 auto; }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+  .tools-page { max-width: 1360px; margin: 0 auto; padding: 20px; }
+  .tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .tool-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .tool-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .tool-title { font-size: 15px; font-weight: 600; color: #e3dbe1; margin: 0; }
+  .tool-file { font-size: 11px; color: var(--gold-soft); background: var(--bg-input); border: 1px solid var(--border-soft); padding: 2px 8px; border-radius: 999px; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+  .tool-desc { font-size: 13px; line-height: 1.45; color: var(--muted); margin: 6px 0 0 0; }
+  .tool-meta { font-size: 11px; color: #a89ca8; background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; }
+  .tool-run-btn {
+    padding: 9px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(167, 139, 250, 0.28);
+    background: linear-gradient(135deg, #4c3170 0%, #603f8c 100%);
+    color: #efe7ea;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: .2s;
+  }
+  .tool-run-btn:hover:not(:disabled) { border-color: var(--gold); background: linear-gradient(135deg, #5a3b84 0%, #6f4aa1 100%); }
+  .tool-run-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .tool-console { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 16px; }
+  .tool-log {
+    margin: 0;
+    background: #08070a;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    height: 310px;
+    overflow-y: auto;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #d0c8cf;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 17px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  }
+  .card h2 {
+    margin: 0 0 13px 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #e3dbe1;
+  }
+  .dropzone {
+    border: 1.5px dashed rgba(167, 139, 250, 0.28);
+    border-radius: 11px;
+    padding: 15px;
+    text-align: center;
+    cursor: pointer;
+    transition: .2s ease;
+    background: var(--bg-input);
+  }
+  .dropzone:hover, .dropzone.drag {
+    border-color: var(--gold);
+    background: #17131c;
+  }
+  .dropzone.warn { border-color: var(--err); }
+  .dropzone p { margin: 4px 0; font-size: 13px; color: var(--muted); }
+  .dropzone strong { color: var(--gold-soft); font-weight: 600; }
+  .preview-box {
+    margin-top: 12px;
+    background: var(--bg-input);
+    border-radius: 11px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    display: none;
+  }
+  .crop-stage {
+    position: relative;
+    width: 224px;
+    height: 300px;
+    margin: 0 auto;
+    border-radius: 9px;
+    overflow: hidden;
+    border: 1.5px solid rgba(167, 139, 250, 0.5);
+    background: #16131a;
+    touch-action: none;
+  }
+  #cropCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #cropCanvas:active { cursor: grabbing; }
+  .crop-guides {
+    position: absolute; inset: 0; pointer-events: none;
+    background:
+      linear-gradient(to right, transparent 33.2%, rgba(255,255,255,0.10) 33.2%, rgba(255,255,255,0.10) 33.5%, transparent 33.5%, transparent 66.5%, rgba(255,255,255,0.10) 66.5%, rgba(255,255,255,0.10) 66.8%, transparent 66.8%),
+      linear-gradient(to bottom, transparent 33.2%, rgba(255,255,255,0.10) 33.2%, rgba(255,255,255,0.10) 33.5%, transparent 33.5%, transparent 66.5%, rgba(255,255,255,0.10) 66.5%, rgba(255,255,255,0.10) 66.8%, transparent 66.8%);
+  }
+  .crop-controls { margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .crop-controls input[type="range"] { flex: 1; }
+  .btn-mini {
+    padding: 5px 11px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--panel-soft);
+    color: var(--text);
+    font-size: 11px;
+    cursor: pointer;
+    transition: .2s;
+  }
+  .btn-mini:hover { border-color: var(--gold); color: var(--gold-soft); }
+  .btn-clear {
+    padding: 10px 22px;
+    border-radius: 9px;
+    border: 1px solid rgba(139, 108, 184, 0.45);
+    background: rgba(91, 58, 130, 0.26);
+    color: #e2cfd6;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: all .2s ease;
+  }
+  .btn-clear:hover:not(:disabled) {
+    border-color: var(--gold);
+    background: rgba(109, 72, 153, 0.42);
+    color: #f0e4e8;
+  }
+  .btn-clear:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-clear-disk {
+    border-color: rgba(167, 139, 250, 0.38);
+    background: rgba(167, 139, 250, 0.10);
+    color: var(--gold-soft);
+  }
+  .btn-clear-disk:hover:not(:disabled) {
+    border-color: var(--gold);
+    background: rgba(167, 139, 250, 0.20);
+    color: #e6d7b8;
+  }
+  .crop-hint { font-size: 11px; color: var(--muted); text-align: center; margin-top: 6px; }
+  .preview-name { font-size: 12px; color: var(--gold-soft); margin-top: 4px; text-align: center; word-break: break-all; }
+  .field { margin-top: 14px; }
+  .field label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; color: #cbc2ca; }
+  select {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+    transition: border-color .2s;
+  }
+  select:focus { border-color: var(--gold); }
+  input[type="range"] { width: 100%; accent-color: var(--accent-hover); }
+  input[type="checkbox"] { accent-color: var(--accent-hover); }
+  .model-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .model-tab {
+    padding: 9px 6px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--muted);
+    cursor: pointer;
+    transition: .2s;
+  }
+  .model-tab:hover:not(.disabled):not(.active) { border-color: var(--border-soft); color: var(--text); }
+  .model-tab.active {
+    background: var(--accent);
+    color: #f0e8eb;
+    border-color: rgba(167, 139, 250, 0.35);
+  }
+  .model-tab.disabled { opacity: 0.35; cursor: not-allowed; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbc2ca; margin-top: 10px; cursor: pointer; }
+  .btn-primary {
+    width: 100%;
+    margin-top: 18px;
+    padding: 12px;
+    border: 1px solid rgba(167, 139, 250, 0.25);
+    border-radius: 10px;
+    background: linear-gradient(135deg, #4c3170 0%, #603f8c 100%);
+    color: #efe7ea;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    transition: .2s ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #5a3b84 0%, #6f4aa1 100%);
+    border-color: rgba(167, 139, 250, 0.45);
+  }
+  .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+  .btn-qwen {
+    width: 100%;
+    padding: 10px 16px;
+    border: 1px solid rgba(167, 139, 250, 0.28);
+    border-radius: 9px;
+    background: linear-gradient(135deg, var(--purple) 0%, #5b3780 100%);
+    color: #ece6ed;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: .2s ease;
+  }
+  .btn-qwen:hover:not(:disabled) {
+    background: linear-gradient(135deg, var(--purple-hover) 0%, #6d4496 100%);
+    border-color: var(--gold);
+  }
+  .btn-qwen:disabled { opacity: 0.5; cursor: not-allowed; }
+  .results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px; }
+  .results-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .results-meta { font-size: 13px; color: var(--muted); }
+  .results-meta.err { color: var(--err); font-weight: 500; }
+  .view-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+  .view-tab {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: .2s;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .view-tab:hover:not(.active) { border-color: var(--border-soft); color: var(--text); }
+  .view-tab.active {
+    background: var(--accent);
+    color: #f0e8eb;
+    border-color: rgba(167, 139, 250, 0.35);
+  }
+  .view-tab .cnt { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,0.10); color: inherit; }
+  .results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 14px; }
+  .compare-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 1100px) { .compare-grid { grid-template-columns: 1fr; } }
+  .compare-col { background: var(--bg-input); border: 1px solid var(--border); border-radius: 11px; padding: 10px; }
+  .compare-col h3 { margin: 0 0 10px 0; font-size: 14px; color: var(--gold-soft); text-align: center; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .compare-stack { display: flex; flex-direction: column; gap: 10px; }
+  .res-item {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    overflow: hidden;
+    transition: transform .18s ease, border-color .18s ease;
+    cursor: pointer;
+  }
+  .res-item:hover {
+    transform: translateY(-2px);
+    border-color: rgba(167, 139, 250, 0.45);
+  }
+  .res-item img { width: 100%; height: 245px; object-fit: contain; background: #08070a; display: block; }
+  .res-info { padding: 9px 12px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.03); }
+  .res-top { display: flex; justify-content: space-between; align-items: center; }
+  .badge {
+    background: rgba(167, 139, 250, 0.16);
+    color: var(--gold-soft);
+    border: 1px solid rgba(167, 139, 250, 0.30);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 11px;
+  }
+  .score { color: var(--ok); font-weight: 600; }
+  .subscore { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .saved-note { font-size: 12px; color: var(--muted); margin-bottom: 12px; word-break: break-all; }
+  .empty-state {
+    text-align: center;
+    padding: 58px 20px;
+    color: var(--muted);
+    font-size: 14px;
+    border: 1px dashed var(--border);
+    border-radius: 11px;
+    background: var(--bg-input);
+  }
+  .qwen-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; align-items: start; margin-bottom: 14px; }
+  .qwen-btn-cell { align-self: end; }
+  .qwen-label { font-size: 12px; color: #cbc2ca; display: flex; justify-content: space-between; margin-bottom: 5px; }
+  .progress-wrap { display: none; background: var(--bg-input); border: 1px solid var(--border-soft); border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+  .progress-wrap.active { display: block; }
+  .progress-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 8px; color: var(--gold-soft); }
+  .progress-track { width: 100%; height: 12px; background: #08070a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--gold)); transition: width 0.35s ease; }
+  .qwen-prompt { background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; color: #cbc2ca; margin-bottom: 12px; display: none; white-space: pre-wrap; }
+  .qwen-out-card { max-width: 300px; }
+  details.card > summary { list-style: none; cursor: pointer; user-select: none; margin-bottom: 0; }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card[open] > summary { margin-bottom: 14px; }
+  .collapse-title { display: flex; align-items: center; gap: 8px; }
+  .collapse-arrow { font-size: 12px; color: var(--gold); transition: transform .2s; display: inline-block; }
+  details[open] > summary .collapse-arrow { transform: rotate(90deg); }
+  details.advanced-settings { margin-bottom: 14px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px; }
+  details.advanced-settings > summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+  .advanced-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-top: 10px; }
+  .modal { display: none; position: fixed; inset: 0; background: rgba(6, 5, 8, 0.90); backdrop-filter: blur(6px); z-index: 1000; align-items: center; justify-content: center; padding: 20px; }
+  .modal.open { display: flex; }
+  .modal img { max-width: 95vw; max-height: 92vh; border-radius: 10px; border: 1px solid var(--border-soft); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-left">
+    <h1>FaceLotus — Private Studio</h1>
+    <div class="nav-tabs">
+      <button type="button" class="nav-tab active" data-page="main" id="navMainBtn">Search & Synthesis</button>
+      <button type="button" class="nav-tab" data-page="tools" id="navToolsBtn">Tools (Scripts)</button>
+    </div>
+  </div>
+  <div class="status-pill" id="statusPill">Loading status...</div>
+</header>
+
+<div class="layout" id="pageMain">
+  <div class="left-col">
+    <div class="card">
+      <h2>1. Upload & Crop Face</h2>
+      <div class="dropzone" id="dropzone">
+        <p><strong>Drop photo here or Paste (Ctrl+V)</strong></p>
+        <p>select a file (.jpg, .png, .webp) or paste a screenshot</p>
+        <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.webp" hidden>
+      </div>
+
+      <div class="field" id="inputFacesWrap" style="display:none;">
+        <label><span>Or select from input_faces/:</span></label>
+        <select id="inputFacesSelect"><option value="">-- none selected --</option></select>
+      </div>
+
+      <div class="preview-box" id="previewBox">
+        <div class="crop-stage">
+          <canvas id="cropCanvas" width="400" height="535"></canvas>
+          <div class="crop-guides"></div>
+        </div>
+        <div class="crop-controls">
+          <span>Zoom</span>
+          <input type="range" id="zoomInput" min="50" max="400" value="100">
+          <strong id="zoomVal">1.00x</strong>
+          <button type="button" class="btn-mini" id="resetCropBtn">Reset</button>
+        </div>
+        <div class="crop-hint">Drag to pan, scroll wheel to zoom (400×535 frame)</div>
+        <div class="preview-name" id="previewName"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px;">
+      <h2>2. Model & Options</h2>
+      <div class="field">
+        <label><span>Select Model</span></label>
+        <div class="model-tabs">
+          <div class="model-tab" data-mode="dino" id="tabDino">DINOv3</div>
+          <div class="model-tab" data-mode="siglip" id="tabSiglip">SigLIP2</div>
+          <div class="model-tab active" data-mode="ensemble" id="tabEnsemble">Ensemble</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label><span>Matches Count (TOP_K)</span><strong id="topKVal">3</strong></label>
+        <input type="range" id="topKInput" min="1" max="10" value="3">
+      </div>
+
+      <div class="field" id="ensembleWeightWrap">
+        <label><span>Ensemble Balance: DINOv3 / SigLIP2</span><strong id="wDinoVal">0.70 / 0.30</strong></label>
+        <input type="range" id="wDinoInput" min="0" max="100" value="70">
+      </div>
+
+      <label class="check-row" id="zscoreWrap">
+        <input type="checkbox" id="zscoreCheck" checked>
+        <span>Z-score normalization (recommended)</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="saveDiskCheck" checked>
+        <span>Save results to output_matche\...</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="showScoreCheck">
+        <span>Show similarity score on cards</span>
+      </label>
+
+      <button type="button" class="btn-primary" id="searchBtn">Find Matches</button>
+    </div>
+  </div>
+
+  <div class="right-col">
+    <div class="card">
+      <div class="results-header">
+        <h2 style="margin:0;">3. Matched Results</h2>
+        <div class="results-actions">
+          <div class="results-meta" id="resultsMeta">Upload a photo and click Find Matches</div>
+          <button type="button" class="btn-clear" id="clearUiBtn">Clear</button>
+          <button type="button" class="btn-clear btn-clear-disk" id="clearDiskBtn" title="Delete saved images from output_matche">Clear Disk</button>
+        </div>
+      </div>
+
+      <div class="view-tabs" id="viewTabs">
+        <button type="button" class="view-tab active" data-view="ensemble">Ensemble <span class="cnt" id="cntEnsemble">0</span></button>
+        <button type="button" class="view-tab" data-view="dino">DINOv3 <span class="cnt" id="cntDino">0</span></button>
+        <button type="button" class="view-tab" data-view="siglip">SigLIP2 <span class="cnt" id="cntSiglip">0</span></button>
+        <button type="button" class="view-tab" data-view="compare">Compare All 3</button>
+      </div>
+
+      <div id="resultsContainer">
+        <div class="empty-state">Matched images will appear here (#1 = closest match)</div>
+      </div>
+    </div>
+
+    <details class="card" style="margin-top: 16px;">
+      <summary class="results-header">
+        <h2 style="margin:0;" class="collapse-title"><span class="collapse-arrow">▶</span> 4. Synthesis 400×525 (Qwen / FLUX2)</h2>
+        <div class="results-meta" id="qwenMeta">Click to expand</div>
+      </summary>
+
+      <div class="qwen-controls">
+        <div>
+          <label class="qwen-label"><span>Diffusion Model</span></label>
+          <select id="qwenModelSelect"></select>
+        </div>
+        <div id="qwenLoraWrap">
+          <label class="qwen-label"><span>LoRA</span></label>
+          <select id="qwenLoraSelect"><option value="">No LoRA</option></select>
+          <div id="qwenLoraInfo" style="display:none; margin-top:8px; align-items:center; gap:8px;">
+            <img id="qwenLoraImg" title="Click to enlarge" style="width:64px; height:84px; object-fit:cover; border-radius:6px; cursor:pointer; display:none; border:1px solid var(--border-soft);">
+          </div>
+        </div>
+        <div>
+          <label class="qwen-label"><span>Reference Source</span></label>
+          <select id="qwenSourceSelect">
+            <option value="ensemble">From Ensemble tab</option>
+            <option value="dino">From DINOv3 tab</option>
+            <option value="siglip">From SigLIP2 tab</option>
+          </select>
+        </div>
+        <div>
+          <label class="qwen-label"><span>Reference Photos (Blend)</span></label>
+          <select id="qwenSdRefsSelect">
+            <option value="2">2 photos (#1 + #2)</option>
+            <option value="3" selected>3 photos (#1 + #2 + #3)</option>
+          </select>
+        </div>
+        <div>
+          <label class="qwen-label"><span>Generation Size</span></label>
+          <select id="qwenSizeSelect">
+            <option value="512x672" selected>512×672 (Fast)</option>
+            <option value="640x832">640×832 (Balanced)</option>
+            <option value="768x1024">768×1024 (Max Detail)</option>
+          </select>
+        </div>
+        <div class="qwen-btn-cell">
+          <button type="button" class="btn-qwen" id="qwenBtn">Synthesize</button>
+        </div>
+      </div>
+
+      <details class="advanced-settings">
+        <summary>Advanced Settings (Steps, CFG Scale)</summary>
+        <div class="advanced-grid">
+          <div>
+            <label class="qwen-label"><span>Steps</span><strong id="qwenStepsVal">20</strong></label>
+            <input type="range" id="qwenStepsInput" min="4" max="40" value="20">
+          </div>
+          <div>
+            <label class="qwen-label"><span>CFG Scale</span><strong id="qwenCfgVal">2.0</strong></label>
+            <input type="range" id="qwenCfgInput" min="10" max="60" step="5" value="20">
+          </div>
+        </div>
+      </details>
+
+      <div class="progress-wrap" id="qwenProgressWrap">
+        <div class="progress-head">
+          <span id="qwenStageText">Preparing...</span>
+          <strong id="qwenPctText">0%</strong>
+        </div>
+        <div class="progress-track">
+          <div class="progress-bar" id="qwenProgressBar"></div>
+        </div>
+      </div>
+
+      <div class="qwen-prompt" id="qwenPromptBox"></div>
+      <div id="qwenResultBox"></div>
+    </details>
+  </div>
+</div>
+
+<div class="tools-page" id="pageTools" style="display:none;">
+  <div class="tools-grid">
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">Ensemble Search (Batch)</h3>
+          <span class="tool-file">find_ensemble.py</span>
+        </div>
+        <p class="tool-desc">Processes all faces in <strong>input_faces/</strong> using both DINOv3 and SigLIP2. Auto-calibrates ensemble weights if <strong>dataset/faces/</strong> exists.</p>
+      </div>
+      <div>
+        <div class="tool-meta">Saves Top-5 (.jpg) to <strong>output_matche/ensemble/</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="find_ensemble">Run find_ensemble.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">DINOv3 Batch Search</h3>
+          <span class="tool-file">find_DINOv3.py</span>
+        </div>
+        <p class="tool-desc">Batch search on <strong>input_faces/</strong> using fine-tuned DINOv3 only. Strongest for global shape, contours, and proportions.</p>
+      </div>
+      <div>
+        <div class="tool-meta">Saves Top-3 to <strong>output_matche/DINOv3/</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="find_dinov3">Run find_DINOv3.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">SigLIP2 Batch Search</h3>
+          <span class="tool-file">find_SigLIP2.py</span>
+        </div>
+        <p class="tool-desc">Batch search on <strong>input_faces/</strong> using fine-tuned SigLIP2 only. Strongest for skin texture, tone, and fine details.</p>
+      </div>
+      <div>
+        <div class="tool-meta">Saves Top-3 to <strong>output_matche/SigLIP2/</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="find_siglip2">Run find_SigLIP2.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">Evaluate Match Quality</h3>
+          <span class="tool-file">evaluate_matches.py</span>
+        </div>
+        <p class="tool-desc">Compares originals (<strong>*_0</strong>) against matches (<strong>*_1..</strong>) inside <strong>output_matche/</strong> on a 0–100 scale and counts ideal matches (&ge; 75/100).</p>
+      </div>
+      <div>
+        <div class="tool-meta">Writes <strong>similarity_report.txt</strong> reports</div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="evaluate_matches">Run evaluate_matches.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">Pack Gallery to bodys.bin</h3>
+          <span class="tool-file">pack_dataset.py</span>
+        </div>
+        <p class="tool-desc">Packs all images in <strong>dataset/bodys/</strong> into a single binary <strong>dataset/bodys.bin</strong> container and verifies it. Source files stay untouched.</p>
+      </div>
+      <div>
+        <div class="tool-meta">Creates <strong>dataset/bodys.bin</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="pack_dataset">Run pack_dataset.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">Train DINOv3</h3>
+          <span class="tool-file">train_DINOv3.py</span>
+        </div>
+        <p class="tool-desc">Full fine-tuning of DINOv3 (clean RGB) on <strong>dataset/faces/</strong> &harr; <strong>dataset/bodys/</strong> pairs (up to 25 epochs with Val MRR early stopping).</p>
+      </div>
+      <div>
+        <div class="tool-meta">Saves to <strong>models_trained/dinov3_geom/</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="train_dinov3">Run train_DINOv3.py</button>
+      </div>
+    </div>
+
+    <div class="tool-card">
+      <div>
+        <div class="tool-top">
+          <h3 class="tool-title">Train SigLIP2</h3>
+          <span class="tool-file">train_SigLIP2.py</span>
+        </div>
+        <p class="tool-desc">Full fine-tuning of SigLIP2 vision model (with LAB-CLAHE) on <strong>dataset/faces/</strong> &harr; <strong>dataset/bodys/</strong> pairs.</p>
+      </div>
+      <div>
+        <div class="tool-meta">Saves to <strong>models_trained/siglip2_geom/</strong></div>
+        <button type="button" class="tool-run-btn" style="width:100%; margin-top:10px;" data-tool="train_siglip2">Run train_SigLIP2.py</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tool-console">
+    <div class="results-header">
+      <h2 style="margin:0;">Execution Console</h2>
+      <div class="results-actions">
+        <span class="results-meta" id="toolStatusText">Ready</span>
+        <button type="button" class="btn-clear" id="toolStopBtn" disabled>Stop</button>
+        <button type="button" class="btn-mini" id="toolClearLogBtn">Clear Log</button>
+      </div>
+    </div>
+    <pre class="tool-log" id="toolLogBox">Select a script above and click Run...</pre>
+  </div>
+</div>
+
+<div class="modal" id="imgModal" onclick="this.classList.remove('open')">
+  <img id="modalImg" src="" alt="Preview">
+</div>
+
+<script>
+  let runMode = "ensemble";
+  let activeView = "ensemble";
+  let cachedModes = {};
+  let originalDataUrl = "";
+  let currentFilename = "";
+
+  let loadedImgObj = null;
+  let cropZoom = 1.0, panX = 0, panY = 0;
+  let isDragging = false, dragStartX = 0, dragStartY = 0, startPanX = 0, startPanY = 0;
+  let qwenPollTimer = null, qwenStartTime = 0;
+
+  const dropzone = document.getElementById("dropzone");
+  const fileInput = document.getElementById("fileInput");
+  const previewBox = document.getElementById("previewBox");
+  const cropCanvas = document.getElementById("cropCanvas");
+  const cropCtx = cropCanvas.getContext("2d");
+  const zoomInput = document.getElementById("zoomInput");
+  const zoomVal = document.getElementById("zoomVal");
+  const resetCropBtn = document.getElementById("resetCropBtn");
+  const previewName = document.getElementById("previewName");
+  const searchBtn = document.getElementById("searchBtn");
+  const topKInput = document.getElementById("topKInput");
+  const topKVal = document.getElementById("topKVal");
+  const wDinoInput = document.getElementById("wDinoInput");
+  const wDinoVal = document.getElementById("wDinoVal");
+  const ensembleWeightWrap = document.getElementById("ensembleWeightWrap");
+  const zscoreWrap = document.getElementById("zscoreWrap");
+  const inputFacesWrap = document.getElementById("inputFacesWrap");
+  const inputFacesSelect = document.getElementById("inputFacesSelect");
+  const resultsContainer = document.getElementById("resultsContainer");
+  const resultsMeta = document.getElementById("resultsMeta");
+
+  const qwenBtn = document.getElementById("qwenBtn");
+  const qwenMeta = document.getElementById("qwenMeta");
+  const qwenModelSelect = document.getElementById("qwenModelSelect");
+  const qwenLoraWrap = document.getElementById("qwenLoraWrap");
+  const qwenLoraSelect = document.getElementById("qwenLoraSelect");
+  const qwenSourceSelect = document.getElementById("qwenSourceSelect");
+  const qwenSizeSelect = document.getElementById("qwenSizeSelect");
+  const qwenSdRefsSelect = document.getElementById("qwenSdRefsSelect");
+  const qwenStepsInput = document.getElementById("qwenStepsInput");
+  const qwenStepsVal = document.getElementById("qwenStepsVal");
+  const qwenCfgInput = document.getElementById("qwenCfgInput");
+  const qwenCfgVal = document.getElementById("qwenCfgVal");
+  const qwenProgressWrap = document.getElementById("qwenProgressWrap");
+  const qwenStageText = document.getElementById("qwenStageText");
+  const qwenPctText = document.getElementById("qwenPctText");
+  const qwenProgressBar = document.getElementById("qwenProgressBar");
+  const qwenPromptBox = document.getElementById("qwenPromptBox");
+  const qwenResultBox = document.getElementById("qwenResultBox");
+
+  function setMeta(text, isErr = false) {
+    resultsMeta.textContent = text;
+    resultsMeta.className = isErr ? "results-meta err" : "results-meta";
+  }
+
+  function setQwenMeta(text, isErr = false) {
+    qwenMeta.textContent = text;
+    qwenMeta.className = isErr ? "results-meta err" : "results-meta";
+  }
+
+  function applyQwenPreset() {
+    const modelName = (qwenModelSelect.value || "").toLowerCase();
+    const loraName = (qwenLoraSelect.value || "").toLowerCase();
+    const isTurbo = modelName.includes("viggle") || modelName.includes("turbo") || modelName.includes("lightning");
+    const isSpeedLora = loraName.includes("lightning") || loraName.includes("turbo") || loraName.includes("4step") || loraName.includes("8step");
+
+    let recSteps = 20;
+    let recCfg = 20;
+    if (modelName.includes("flux")) { recSteps = 4; recCfg = 10; }
+    else if (modelName.includes("viggle")) { recSteps = 6; recCfg = 10; }
+    else if (isTurbo) { recSteps = 8; recCfg = 10; }
+    else if (isSpeedLora && loraName.includes("4")) { recSteps = 4; recCfg = 10; }
+    else if (isSpeedLora) { recSteps = 8; recCfg = 10; }
+
+    qwenStepsInput.value = recSteps;
+    qwenStepsVal.textContent = recSteps;
+    qwenCfgInput.value = recCfg;
+    qwenCfgVal.textContent = (recCfg / 10).toFixed(1);
+  }
+
+  qwenModelSelect.addEventListener("change", applyQwenPreset);
+  qwenLoraSelect.addEventListener("change", applyQwenPreset);
+  qwenStepsInput.addEventListener("input", () => { qwenStepsVal.textContent = qwenStepsInput.value; });
+  qwenCfgInput.addEventListener("input", () => { qwenCfgVal.textContent = (qwenCfgInput.value / 10).toFixed(1); });
+
+  function drawCropCanvas() {
+    if (!loadedImgObj) return;
+    const W = cropCanvas.width, H = cropCanvas.height;
+    const baseScale = Math.max(W / loadedImgObj.width, H / loadedImgObj.height);
+    const scale = baseScale * cropZoom;
+    const drawW = loadedImgObj.width * scale, drawH = loadedImgObj.height * scale;
+    const maxPanX = Math.abs(drawW - W) / 2, maxPanY = Math.abs(drawH - H) / 2;
+    panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
+    panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+    cropCtx.fillStyle = "#808080";
+    cropCtx.fillRect(0, 0, W, H);
+    cropCtx.drawImage(loadedImgObj, (W - drawW) / 2 + panX, (H - drawH) / 2 + panY, drawW, drawH);
+  }
+
+  function resetCrop() {
+    cropZoom = 1.0; zoomInput.value = 100; zoomVal.textContent = "1.00x";
+    panX = 0; panY = 0; drawCropCanvas();
+  }
+
+  zoomInput.addEventListener("input", () => {
+    cropZoom = Number(zoomInput.value) / 100;
+    zoomVal.textContent = `${cropZoom.toFixed(2)}x`;
+    drawCropCanvas();
+  });
+  resetCropBtn.addEventListener("click", resetCrop);
+
+  cropCanvas.addEventListener("pointerdown", e => {
+    if (!loadedImgObj) return;
+    isDragging = true; cropCanvas.setPointerCapture(e.pointerId);
+    dragStartX = e.clientX; dragStartY = e.clientY; startPanX = panX; startPanY = panY;
+  });
+  cropCanvas.addEventListener("pointermove", e => {
+    if (!isDragging || !loadedImgObj) return;
+    const rect = cropCanvas.getBoundingClientRect();
+    panX = startPanX + (e.clientX - dragStartX) * (cropCanvas.width / rect.width);
+    panY = startPanY + (e.clientY - dragStartY) * (cropCanvas.height / rect.height);
+    drawCropCanvas();
+  });
+  cropCanvas.addEventListener("pointerup", () => { isDragging = false; });
+  cropCanvas.addEventListener("pointercancel", () => { isDragging = false; });
+  cropCanvas.addEventListener("wheel", e => {
+    if (!loadedImgObj) return;
+    e.preventDefault();
+    const nextVal = Math.max(50, Math.min(400, Number(zoomInput.value) + (e.deltaY < 0 ? 10 : -10)));
+    zoomInput.value = nextVal; cropZoom = nextVal / 100;
+    zoomVal.textContent = `${cropZoom.toFixed(2)}x`; drawCropCanvas();
+  }, { passive: false });
+
+  function getImageForSearch() {
+    if (!loadedImgObj) return "";
+    const isNative = Math.abs(cropZoom - 1.0) < 1e-4 && Math.abs(panX) < 0.5 && Math.abs(panY) < 0.5
+      && loadedImgObj.width === cropCanvas.width && loadedImgObj.height === cropCanvas.height;
+    return isNative ? originalDataUrl : cropCanvas.toDataURL("image/jpeg", 0.95);
+  }
+
+  function setRunMode(mode) {
+    const tab = document.querySelector(`.model-tab[data-mode="${mode}"]`);
+    if (!tab || tab.classList.contains("disabled")) return;
+    runMode = mode;
+    document.querySelectorAll(".model-tab").forEach(el => el.classList.remove("active"));
+    tab.classList.add("active");
+    const isEns = (mode === "ensemble");
+    ensembleWeightWrap.style.display = isEns ? "block" : "none";
+    zscoreWrap.style.display = isEns ? "flex" : "none";
+    qwenSourceSelect.value = mode;
+    if (cachedModes[mode]) setActiveView(mode);
+  }
+
+  document.querySelectorAll(".model-tab").forEach(tab => tab.addEventListener("click", () => setRunMode(tab.dataset.mode)));
+
+  function setActiveView(view) {
+    activeView = view;
+    document.querySelectorAll(".view-tab").forEach(el => el.classList.remove("active"));
+    const btn = document.querySelector(`.view-tab[data-view="${view}"]`);
+    if (btn) btn.classList.add("active");
+    if (view === "dino" || view === "siglip" || view === "ensemble") qwenSourceSelect.value = view;
+    renderActiveView();
+  }
+
+  document.querySelectorAll(".view-tab").forEach(btn => btn.addEventListener("click", () => setActiveView(btn.dataset.view)));
+  topKInput.addEventListener("input", () => { topKVal.textContent = topKInput.value; });
+  wDinoInput.addEventListener("input", () => {
+    const w = (wDinoInput.value / 100).toFixed(2);
+    wDinoVal.textContent = `${w} / ${(1 - wDinoInput.value / 100).toFixed(2)}`;
+  });
+  document.getElementById("showScoreCheck").addEventListener("change", () => renderActiveView());
+
+  function updateTabCounts() {
+    document.getElementById("cntEnsemble").textContent = cachedModes.ensemble ? cachedModes.ensemble.results.length : 0;
+    document.getElementById("cntDino").textContent = cachedModes.dino ? cachedModes.dino.results.length : 0;
+    document.getElementById("cntSiglip").textContent = cachedModes.siglip ? cachedModes.siglip.results.length : 0;
+  }
+
+  function createResultCard(item, modeName, showScore) {
+    const card = document.createElement("div");
+    card.className = "res-item";
+    card.onclick = () => {
+      document.getElementById("modalImg").src = item.image_url;
+      document.getElementById("imgModal").classList.add("open");
+    };
+    const img = document.createElement("img");
+    img.src = item.image_url; img.alt = item.body_name;
+
+    const info = document.createElement("div");
+    info.className = "res-info";
+    const topRow = document.createElement("div");
+    topRow.className = "res-top";
+    const badge = document.createElement("span");
+    badge.className = "badge"; badge.textContent = `#${item.rank}`;
+    topRow.appendChild(badge);
+    if (showScore) {
+      const sc = document.createElement("span");
+      sc.className = "score"; sc.textContent = item.score;
+      topRow.appendChild(sc);
+    }
+    info.appendChild(topRow);
+
+    if (showScore && modeName === "ensemble" && item.dino_cos !== null && item.dino_cos !== undefined) {
+      const sub = document.createElement("div");
+      sub.className = "subscore";
+      sub.textContent = `DINO: ${item.dino_cos} · SigLIP: ${item.siglip_cos}`;
+      info.appendChild(sub);
+    }
+    card.appendChild(img); card.appendChild(info);
+    return card;
+  }
+
+  function renderActiveView() {
+    const showScore = document.getElementById("showScoreCheck").checked;
+    resultsContainer.innerHTML = "";
+
+    if (activeView === "compare") {
+      if (!cachedModes.dino && !cachedModes.siglip && !cachedModes.ensemble) {
+        resultsContainer.innerHTML = `<div class="empty-state">Click Find Matches to compare models side by side</div>`;
+        return;
+      }
+      const cols = document.createElement("div");
+      cols.className = "compare-grid";
+      [["dino", "DINOv3"], ["siglip", "SigLIP2"], ["ensemble", "Ensemble"]].forEach(([key, title]) => {
+        const col = document.createElement("div"); col.className = "compare-col";
+        const h = document.createElement("h3"); h.textContent = title; col.appendChild(h);
+        const stack = document.createElement("div"); stack.className = "compare-stack";
+        const block = cachedModes[key];
+        if (block && block.results.length) {
+          block.results.forEach(item => stack.appendChild(createResultCard(item, key, showScore)));
+        } else {
+          const empty = document.createElement("div");
+          empty.style.cssText = "color: var(--muted); font-size: 12px; text-align: center; padding: 24px 8px;";
+          empty.textContent = "No results"; stack.appendChild(empty);
+        }
+        col.appendChild(stack); cols.appendChild(col);
+      });
+      resultsContainer.appendChild(cols);
+      return;
+    }
+
+    const block = cachedModes[activeView];
+    if (!block || !block.results.length) {
+      resultsContainer.innerHTML = `<div class="empty-state">No results for this tab yet — click Find Matches</div>`;
+      return;
+    }
+    if (block.saved_dir) {
+      const note = document.createElement("div");
+      note.className = "saved-note"; note.textContent = `Saved to: ${block.saved_dir}`;
+      resultsContainer.appendChild(note);
+    }
+    const grid = document.createElement("div"); grid.className = "results-grid";
+    block.results.forEach(item => grid.appendChild(createResultCard(item, activeView, showScore)));
+    resultsContainer.appendChild(grid);
+  }
+
+  function setLoadedImage(dataUrl, name) {
+    const img = new Image();
+    img.onload = () => {
+      loadedImgObj = img; originalDataUrl = dataUrl; currentFilename = name;
+      previewName.textContent = `${name} (${img.width}×${img.height})`;
+      previewBox.style.display = "block"; dropzone.classList.remove("warn");
+      resetCrop(); cachedModes = {}; updateTabCounts();
+      setMeta("Adjust crop frame if needed and click Find Matches");
+      renderActiveView();
+    };
+    img.src = dataUrl;
+  }
+
+  function makeClipboardFilename(file) {
+    const orig = (file && file.name) ? file.name.trim() : "";
+    if (orig && orig.toLowerCase() !== "image.png") return orig;
+    const d = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const ext = (file && file.type && file.type.includes("/")) ? file.type.split("/")[1].replace("jpeg", "jpg") : "png";
+    return `paste_${stamp}.${ext}`;
+  }
+
+  function handleFile(file, overrideName = "") {
+    if (!file) return;
+    inputFacesSelect.value = "";
+    const fname = overrideName || file.name || makeClipboardFilename(file);
+    const reader = new FileReader();
+    reader.onload = e => setLoadedImage(e.target.result, fname);
+    reader.readAsDataURL(file);
+  }
+
+  document.addEventListener("paste", e => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    let imgFile = null;
+    if (cd.items) {
+      for (const item of cd.items) {
+        if (item.type && item.type.startsWith("image/")) {
+          imgFile = item.getAsFile();
+          if (imgFile) break;
+        }
+      }
+    }
+    if (!imgFile && cd.files && cd.files.length) {
+      for (const f of cd.files) {
+        if (f.type && f.type.startsWith("image/")) {
+          imgFile = f;
+          break;
+        }
+      }
+    }
+    if (!imgFile) return;
+    e.preventDefault();
+    handleFile(imgFile, makeClipboardFilename(imgFile));
+  });
+
+  dropzone.addEventListener("click", () => { fileInput.value = ""; fileInput.click(); });
+  fileInput.addEventListener("change", e => handleFile(e.target.files[0]));
+  dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("drag"); });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag"));
+  dropzone.addEventListener("drop", e => {
+    e.preventDefault(); dropzone.classList.remove("drag");
+    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  });
+
+  inputFacesSelect.addEventListener("change", async () => {
+    const name = inputFacesSelect.value;
+    if (!name) return;
+    try {
+      const res = await fetch("/api/load_input_face", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({filename: name})
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      if (data.image_url) setLoadedImage(data.image_url, name);
+    } catch (err) {
+      setMeta("Failed to load from input_faces: " + err.message, true);
+    }
+  });
+
+  async function initStatus() {
+    try {
+      const res = await fetch("/api/status");
+      const st = await res.json();
+      if (st.error) throw new Error(st.error);
+
+      document.getElementById("statusPill").textContent =
+        `${st.pc_status || st.device} · ${st.has_qwen ? "Qwen / FLUX2: ready" : "Qwen / FLUX2: missing"}`;
+
+      if (!st.has_dino) document.getElementById("tabDino").classList.add("disabled");
+      if (!st.has_siglip) document.getElementById("tabSiglip").classList.add("disabled");
+      if (!st.has_dino || !st.has_siglip) {
+        document.getElementById("tabEnsemble").classList.add("disabled");
+        if (st.has_dino) { setRunMode("dino"); setActiveView("dino"); }
+        else if (st.has_siglip) { setRunMode("siglip"); setActiveView("siglip"); }
+      }
+
+      const modelsInfo = st.qwen_models_info || (st.qwen_models || []).map(m => ({
+        filename: m,
+        name: m,
+        family: m.toLowerCase().includes("flux") ? "flux" : "qwen"
+      }));
+      qwenModelSelect.innerHTML = "";
+      if (modelsInfo.length) {
+        modelsInfo.forEach(m => {
+          const opt = document.createElement("option");
+          opt.value = m.filename;
+          opt.textContent = m.name || m.filename;
+          opt.dataset.family = m.family || "";
+          qwenModelSelect.appendChild(opt);
+        });
+      } else {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No models in Qwen-Image-2.1 / FLUX-2-Klein";
+        qwenModelSelect.appendChild(opt);
+      }
+
+      const lorasInfo = st.qwen_loras_info || (st.qwen_loras || []).map(n => ({name: n, model: "", preview: ""}));
+      const loraMap = {};
+      lorasInfo.forEach(item => { loraMap[item.name] = item; });
+
+      function getSelectedFamily() {
+        const opt = qwenModelSelect.options[qwenModelSelect.selectedIndex];
+        if (opt && opt.dataset.family) return opt.dataset.family;
+        return (qwenModelSelect.value || "").toLowerCase().includes("flux") ? "flux" : "qwen";
+      }
+
+      function refreshLoraSelect() {
+        const fam = getSelectedFamily();
+        const prev = qwenLoraSelect.value;
+        let matchedCount = 0;
+        qwenLoraSelect.innerHTML = "";
+        const defOpt = document.createElement("option");
+        defOpt.value = "";
+        defOpt.textContent = "No LoRA";
+        qwenLoraSelect.appendChild(defOpt);
+
+        lorasInfo.forEach(item => {
+          const m = (item.model || "").toLowerCase();
+          const normM = m.includes("flux") ? "flux" : (m.includes("qwen") ? "qwen" : m);
+          if (normM && normM !== fam) return;
+          matchedCount += 1;
+          const opt = document.createElement("option");
+          opt.value = item.name;
+          opt.textContent = item.name;
+          qwenLoraSelect.appendChild(opt);
+        });
+
+        if (matchedCount === 0) {
+          defOpt.textContent = `No LoRA for ${fam.toUpperCase()}`;
+        }
+        qwenLoraSelect.value = [...qwenLoraSelect.options].some(o => o.value === prev) ? prev : "";
+        qwenLoraSelect.dispatchEvent(new Event("change"));
+      }
+
+      qwenLoraSelect.addEventListener("change", () => {
+        const infoBox = document.getElementById("qwenLoraInfo");
+        const imgEl = document.getElementById("qwenLoraImg");
+        const it = loraMap[qwenLoraSelect.value];
+        if (it && it.preview) {
+          infoBox.style.display = "flex";
+          imgEl.src = `/api/lora_preview?file=${encodeURIComponent(it.preview)}`;
+          imgEl.style.display = "block";
+          imgEl.onclick = () => {
+            document.getElementById("modalImg").src = imgEl.src;
+            document.getElementById("imgModal").classList.add("open");
+          };
+        } else {
+          infoBox.style.display = "none";
+          imgEl.style.display = "none";
+        }
+      });
+
+      qwenModelSelect.addEventListener("change", refreshLoraSelect);
+      refreshLoraSelect();
+      applyQwenPreset();
+
+      if (!st.has_qwen) setQwenMeta("Qwen / FLUX2 models or binaries not found", true);
+
+      const wPct = Math.round((st.default_w_dino ?? 0.7) * 100);
+      wDinoInput.value = wPct;
+      wDinoInput.dispatchEvent(new Event("input"));
+
+      if (st.input_faces && st.input_faces.length) {
+        inputFacesWrap.style.display = "block";
+        st.input_faces.forEach(fn => {
+          const opt = document.createElement("option");
+          opt.value = fn; opt.textContent = fn;
+          inputFacesSelect.appendChild(opt);
+        });
+      }
+    } catch (err) {
+      document.getElementById("statusPill").textContent = "Server offline (start run_WebUI.bat)";
+      setMeta("Server not responding. Launch via run_WebUI.bat!", true);
+    }
+  }
+
+  searchBtn.addEventListener("click", async () => {
+    if (!loadedImgObj) {
+      dropzone.classList.add("warn");
+      setMeta("Upload a face photo in Step 1 first!", true);
+      return;
+    }
+    searchBtn.disabled = true;
+    searchBtn.textContent = "Searching (loading models on first run)...";
+    setMeta("Searching...");
+    try {
+      const res = await fetch("/api/search", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          image_base64: getImageForSearch(),
+          filename: currentFilename,
+          model_mode: runMode,
+          return_all_tabs: true,
+          top_k: Number(topKInput.value),
+          w_dino: Number(wDinoInput.value) / 100,
+          use_zscore: document.getElementById("zscoreCheck").checked,
+          save_to_disk: document.getElementById("saveDiskCheck").checked
+        })
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      if (data.modes) Object.assign(cachedModes, data.modes);
+      updateTabCounts();
+      const doneKeys = Object.keys(data.modes || {});
+      setMeta(`Done (${doneKeys.map(m => m.toUpperCase()).join(", ")}) in ${data.elapsed_ms} ms`);
+      if (activeView !== "compare") activeView = runMode;
+      setActiveView(activeView);
+    } catch (err) {
+      setMeta("Error: " + err.message, true);
+    } finally {
+      searchBtn.disabled = false;
+      searchBtn.textContent = "Find Matches";
+    }
+  });
+
+  qwenBtn.addEventListener("click", async () => {
+    const srcMode = qwenSourceSelect.value;
+    const block = cachedModes[srcMode];
+    if (!block || !block.results || !block.results.length) {
+      setQwenMeta(`Find matches in ${srcMode.toUpperCase()} tab first!`, true);
+      return;
+    }
+
+    qwenBtn.disabled = true;
+    qwenProgressWrap.classList.add("active");
+    qwenProgressBar.style.width = "2%";
+    qwenPctText.textContent = "2%";
+    qwenStageText.textContent = "Starting job...";
+    qwenPromptBox.style.display = "none";
+    qwenResultBox.innerHTML = "";
+    setQwenMeta("Synthesizing 400×525 image...");
+    qwenStartTime = Date.now();
+
+    try {
+      const res = await fetch("/api/qwen_start", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          body_names: block.results.map(r => r.body_name),
+          filename: currentFilename,
+          diffusion_model: qwenModelSelect.value,
+          lora_name: qwenLoraSelect.value,
+          qwen_mode: "hybrid",
+          gen_size: qwenSizeSelect.value,
+          sd_refs: Number(qwenSdRefsSelect.value),
+          steps: Number(qwenStepsInput.value),
+          cfg_scale: Number(qwenCfgInput.value) / 10
+        })
+      });
+      const startData = await res.json();
+      if (startData.error) throw new Error(startData.error);
+
+      const jobId = startData.job_id;
+      if (qwenPollTimer) clearInterval(qwenPollTimer);
+
+      qwenPollTimer = setInterval(async () => {
+        try {
+          const stRes = await fetch(`/api/qwen_status?id=${encodeURIComponent(jobId)}`);
+          const job = await stRes.json();
+          if (job.error && job.status !== "error") throw new Error(job.error);
+
+          const sec = Math.round((Date.now() - qwenStartTime) / 1000);
+          const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
+          qwenProgressBar.style.width = `${pct}%`;
+          qwenPctText.textContent = `${pct}% (${sec}s)`;
+          qwenStageText.textContent = job.stage || "Processing...";
+
+          if (job.prompt) {
+            qwenPromptBox.style.display = "block";
+            qwenPromptBox.textContent = "Prompt (VLM):\n" + job.prompt;
+          }
+
+          if (job.status === "done") {
+            clearInterval(qwenPollTimer);
+            qwenBtn.disabled = false;
+            setQwenMeta(`Done in ${job.elapsed_sec}s.`);
+
+            qwenResultBox.innerHTML = "";
+            const note = document.createElement("div");
+            note.className = "saved-note"; note.textContent = `Saved: ${job.result_path}`;
+            qwenResultBox.appendChild(note);
+
+            const card = document.createElement("div");
+            card.className = "res-item qwen-out-card";
+            card.onclick = () => {
+              document.getElementById("modalImg").src = job.result_url;
+              document.getElementById("imgModal").classList.add("open");
+            };
+            const img = document.createElement("img"); img.src = job.result_url; img.alt = "Qwen 400x525";
+            const info = document.createElement("div"); info.className = "res-info";
+            info.innerHTML = `<div class="res-top"><span class="badge">Result 400×525</span><span class="score">${job.elapsed_sec}s</span></div>`;
+            card.appendChild(img); card.appendChild(info);
+            qwenResultBox.appendChild(card);
+          } else if (job.status === "error") {
+            clearInterval(qwenPollTimer);
+            qwenBtn.disabled = false;
+            setQwenMeta("Generation error: " + (job.error || "unknown error"), true);
+          }
+        } catch (pollErr) {
+          clearInterval(qwenPollTimer);
+          qwenBtn.disabled = false;
+          setQwenMeta("Status poll error: " + pollErr.message, true);
+        }
+      }, 500);
+    } catch (err) {
+      qwenBtn.disabled = false;
+      qwenProgressWrap.classList.remove("active");
+      setQwenMeta("Start error: " + err.message, true);
+    }
+  });
+
+  document.getElementById("clearUiBtn").addEventListener("click", () => {
+    cachedModes = {};
+    updateTabCounts();
+    renderActiveView();
+    setMeta("Results cleared");
+  });
+
+  document.getElementById("clearDiskBtn").addEventListener("click", async () => {
+    if (!confirm("Delete saved images from output_matche?")) return;
+    try {
+      const res = await fetch("/api/clear_results", { method: "POST", body: "{}" });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      cachedModes = {};
+      updateTabCounts();
+      renderActiveView();
+      setMeta(`Cleared (deleted files from output_matche: ${data.deleted})`);
+    } catch (err) {
+      setMeta("Clear folder error: " + err.message, true);
+    }
+  });
+
+  // --- Top navigation tabs & script execution ---
+  const pageMain = document.getElementById("pageMain");
+  const pageTools = document.getElementById("pageTools");
+  const toolLogBox = document.getElementById("toolLogBox");
+  const toolStatusText = document.getElementById("toolStatusText");
+  const toolStopBtn = document.getElementById("toolStopBtn");
+  const toolBtns = document.querySelectorAll(".tool-run-btn");
+  let toolPollTimer = null;
+
+  function switchTopPage(page) {
+    document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b.dataset.page === page));
+    pageMain.style.display = (page === "main") ? "grid" : "none";
+    pageTools.style.display = (page === "tools") ? "block" : "none";
+    if (page === "tools") pollToolStatus();
+  }
+  document.getElementById("navMainBtn").addEventListener("click", () => switchTopPage("main"));
+  document.getElementById("navToolsBtn").addEventListener("click", () => switchTopPage("tools"));
+
+  function setToolsBusy(running) {
+    toolBtns.forEach(b => { b.disabled = running; });
+    toolStopBtn.disabled = !running;
+  }
+
+  async function pollToolStatus() {
+    try {
+      const res = await fetch("/api/tool_status");
+      const st = await res.json();
+      setToolsBusy(Boolean(st.running));
+
+      if (st.log) {
+        const atBottom = (toolLogBox.scrollTop + toolLogBox.clientHeight >= toolLogBox.scrollHeight - 24);
+        toolLogBox.textContent = st.log;
+        if (atBottom || st.running) toolLogBox.scrollTop = toolLogBox.scrollHeight;
+      }
+
+      if (st.running) {
+        toolStatusText.className = "results-meta";
+        toolStatusText.textContent = `Running ${st.script} (${st.elapsed_sec}s)...`;
+        if (!toolPollTimer) toolPollTimer = setInterval(pollToolStatus, 650);
+      } else {
+        if (toolPollTimer) { clearInterval(toolPollTimer); toolPollTimer = null; }
+        if (st.status === "done") {
+          toolStatusText.className = "results-meta";
+          toolStatusText.textContent = `Done: ${st.script} (${st.elapsed_sec}s)`;
+        } else if (st.status === "stopped") {
+          toolStatusText.className = "results-meta err";
+          toolStatusText.textContent = `Stopped: ${st.script}`;
+        } else if (st.status === "error") {
+          toolStatusText.className = "results-meta err";
+          toolStatusText.textContent = `Error in ${st.script} (exit ${st.returncode})`;
+        } else {
+          toolStatusText.className = "results-meta";
+          toolStatusText.textContent = "Ready";
+        }
+      }
+    } catch (err) {
+      if (toolPollTimer) { clearInterval(toolPollTimer); toolPollTimer = null; }
+    }
+  }
+
+  toolBtns.forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const toolId = btn.dataset.tool;
+      if (toolId.startsWith("train_") && !confirm(`Start training (${btn.textContent})? This may take a long time.`)) {
+        return;
+      }
+      setToolsBusy(true);
+      toolLogBox.textContent = "Starting script...\n";
+      toolStatusText.className = "results-meta";
+      toolStatusText.textContent = "Initializing...";
+      try {
+        const res = await fetch("/api/tool_start", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ tool_id: toolId })
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        pollToolStatus();
+      } catch (err) {
+        setToolsBusy(false);
+        toolStatusText.className = "results-meta err";
+        toolStatusText.textContent = "Error: " + err.message;
+      }
+    });
+  });
+
+  toolStopBtn.addEventListener("click", async () => {
+    toolStopBtn.disabled = true;
+    toolStatusText.textContent = "Stopping process...";
+    await fetch("/api/tool_stop", { method: "POST", body: "{}" });
+  });
+
+  document.getElementById("toolClearLogBtn").addEventListener("click", () => {
+    toolLogBox.textContent = "Log cleared.";
+  });
+
+  initStatus();
+</script>
+</body>
+</html>
