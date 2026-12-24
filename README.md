@@ -10,6 +10,8 @@ Cross-domain visual matching and reference-guided synthesis studio powered by **
   - Instant comparison tabs (`Ensemble`, `DINOv3`, `SigLIP2`, `Compare All 3`).
   - Dynamic multi-reference synthesis (`Qwen-Image 2.1` / `FLUX.2 [klein]` + `LoRA` previews) with live progress bar.
   - Built-in **Tools** tab to run batch matching, evaluation, packing, and training from the browser.
+  
+<img width="1280" height="640" alt="pr" src="https://github.com/user-attachments/assets/7b486498-b23c-4423-9e92-6ea645a8120d" />
 
 ## Pretrained Assets (Hugging Face)
 - Trained models & feature indexes: [`hola-go/FaceLotus-models`](https://huggingface.co/hola-go/FaceLotus-models)
