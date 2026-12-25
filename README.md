@@ -53,7 +53,7 @@ Please understand the fundamental scientific and statistical limitations of this
 > - **100% Local Offline Execution:** Uploaded portrait photos are processed strictly on your own PC — nothing is uploaded, transmitted, logged, or added to the gallery.
 
 ---
-
+<img width="1280" height="640" alt="Untitled-1" src="https://github.com/user-attachments/assets/81061186-5c22-4224-844f-7342fe027146" />
 ## How It Works
 
 | Step | Action | Details |
