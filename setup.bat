@@ -29,7 +29,7 @@ if errorlevel 1 (
 echo.
 echo Select installation mode:
 echo   1 - Search Only              (~6-7 GB: features, models_trained, dataset, .venv)
-echo   2 - Search + Training        (~8-9 GB: + base models siglip2-base and dinov3-vitb16)
+echo   2 - Search + Custom Training (~6-7 GB: + dataset/faces, dataset/bodys, models_custom/)
 echo   3 - Update dataset and models_trained only (fast sync from HuggingFace)
 echo.
 choice /c 123 /n /m "Enter 1-3: "

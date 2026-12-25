@@ -17,14 +17,13 @@ import gc
 import io
 import json
 import time
-import shutil
 import base64
 import codecs
 import ctypes
 import subprocess
 import threading
 import webbrowser
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -38,25 +37,32 @@ from transformers import AutoImageProcessor, AutoProcessor, AutoModel
 
 from pack_dataset import (
     IMAGE_EXTS,
-    resolve_image_source,
-    read_container_index,
-    list_source_images,
-    open_pil_from_source,
-    save_source_original,
-    save_source_as_jpg,
+    GALLERY_SEP,
+    build_gallery_manifest,
+    read_bytes_from_gallery,
+    open_pil_from_gallery,
+    save_original_from_gallery,
+    save_as_jpg_from_gallery,
+    close_bin_handles,
+    gallery_signature,
+    sanitize_bin_name,
+)
+from model_registry import (
+    list_model_variants,
+    resolve_model_dir,
+    get_model_index_path,
+    get_checkpoint_sig,
+    sig_matches,
+    format_model_label,
+    sanitize_model_name,
 )
 
 HTML_PATH = os.path.join(SCRIPT_DIR, "web_ui.html")
-BODY_DIR = os.path.join(BASE_DIR, "dataset", "bodys")
-BODY_BIN = os.path.join(BASE_DIR, "dataset", "bodys.bin")
+DATASET_DIR = os.path.join(BASE_DIR, "dataset")
+BODY_DIR = os.path.join(DATASET_DIR, "bodys")
 FACE_INPUT_DIR = os.path.join(BASE_DIR, "input_faces")
 FEATURES_DIR = os.path.join(BASE_DIR, "features")
 WEIGHTS_CACHE_JSON = os.path.join(FEATURES_DIR, "ensemble_weights.json")
-
-BASE_DINO_DIR = os.path.join(BASE_DIR, "models_base", "dinov3-vitb16")
-BASE_SIGLIP_DIR = os.path.join(BASE_DIR, "models_base", "siglip2-base")
-DINO_DIR = os.path.join(BASE_DIR, "models_trained", "dinov3_geom")
-SIGLIP_DIR = os.path.join(BASE_DIR, "models_trained", "siglip2_geom")
 
 OUTPUT_DIRS = {
     "dino": os.path.join(BASE_DIR, "output_matche", "DINOv3"),
@@ -73,16 +79,16 @@ BICUBIC = getattr(getattr(Image, "Resampling", Image), "BICUBIC")
 
 MODEL_LOCK = threading.Lock()
 LOADED_MODELS = {}
-BODY_SOURCE_CACHE = {}
+GALLERY_CACHE = {}
 
 TOOL_SCRIPTS = {
-    "find_ensemble": {"file": "find_ensemble.py", "gpu": True, "refresh_body": False},
-    "find_dinov3": {"file": "find_DINOv3.py", "gpu": True, "refresh_body": False},
-    "find_siglip2": {"file": "find_SigLIP2.py", "gpu": True, "refresh_body": False},
-    "evaluate_matches": {"file": "evaluate_matches.py", "gpu": True, "refresh_body": False},
-    "pack_dataset": {"file": "pack_dataset.py", "gpu": False, "refresh_body": True},
-    "train_dinov3": {"file": "train_DINOv3.py", "gpu": True, "refresh_body": False},
-    "train_siglip2": {"file": "train_SigLIP2.py", "gpu": True, "refresh_body": False},
+    "find_ensemble": {"file": "find_ensemble.py", "gpu": True, "refresh_assets": False},
+    "find_dinov3": {"file": "find_DINOv3.py", "gpu": True, "refresh_assets": False},
+    "find_siglip2": {"file": "find_SigLIP2.py", "gpu": True, "refresh_assets": False},
+    "evaluate_matches": {"file": "evaluate_matches.py", "gpu": True, "refresh_assets": False},
+    "pack_dataset": {"file": "pack_dataset.py", "gpu": False, "refresh_assets": True},
+    "train_dinov3": {"file": "train_DINOv3.py", "gpu": True, "refresh_assets": True},
+    "train_siglip2": {"file": "train_SigLIP2.py", "gpu": True, "refresh_assets": True},
 }
 TOOL_LOCK = threading.Lock()
 TOOL_STATE = {
@@ -96,6 +102,7 @@ TOOL_STATE = {
     "started_at": 0.0,
     "elapsed_sec": 0.0,
     "stop_requested": False,
+    "refresh_needed": False,
 }
 TOOL_PROC = None
 
@@ -132,12 +139,10 @@ def preprocess_pil(img, target_w=224, target_h=224, use_lab_clahe=False):
         l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
         arr = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
         img = Image.fromarray(arr)
-
     img = ImageOps.contain(img, (target_w, target_h), method=BICUBIC)
     dw = target_w - img.width
     dh = target_h - img.height
-    padding = (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2)
-    return ImageOps.expand(img, padding, fill=(128, 128, 128))
+    return ImageOps.expand(img, (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2), fill=(128, 128, 128))
 
 
 def extract_dino_features(model, pixel_values):
@@ -179,42 +184,18 @@ def extract_siglip_features(vision_model, inputs):
     return torch.cat([pooler_norm, patch_mean], dim=-1)
 
 
-def get_body_source():
-    if "info" not in BODY_SOURCE_CACHE:
-        src_type, src_path = resolve_image_source(BODY_DIR, BODY_BIN)
-        if src_type is None:
-            raise FileNotFoundError(f"Neither {BODY_BIN} nor {BODY_DIR} found")
-        idx = read_container_index(src_path) if src_type == "bin" else None
-        files = list_source_images(src_type, src_path, idx)
-        BODY_SOURCE_CACHE["info"] = (src_type, src_path, idx, files)
-    return BODY_SOURCE_CACHE["info"]
-
-
-def read_source_bytes(source_type, source_path, filename, container_index, bin_f=None):
-    if source_type == "dir":
-        with open(os.path.join(source_path, filename), "rb") as f:
-            return f.read()
-    offset, size = container_index[filename]
-    if bin_f is not None:
-        bin_f.seek(offset)
-        return bin_f.read(size)
-    with open(source_path, "rb") as f:
-        f.seek(offset)
-        return f.read(size)
+def get_gallery(force_refresh=False):
+    if force_refresh or "info" not in GALLERY_CACHE:
+        keys, entry_map, loaded_bins = build_gallery_manifest(DATASET_DIR, BODY_DIR)
+        gsig = gallery_signature(loaded_bins)
+        GALLERY_CACHE["info"] = (keys, entry_map, loaded_bins, gsig)
+    return GALLERY_CACHE["info"]
 
 
 def bytes_to_data_url(raw_bytes, filename):
     ext = os.path.splitext(filename)[1].lower()
     mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
     return f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
-
-
-def is_model_available(model_type):
-    trained_dir = DINO_DIR if model_type == "dino" else SIGLIP_DIR
-    base_dir = BASE_DINO_DIR if model_type == "dino" else BASE_SIGLIP_DIR
-    return os.path.isfile(os.path.join(trained_dir, "projection_heads.pt")) and (
-        os.path.isfile(os.path.join(trained_dir, "config.json")) or os.path.isdir(base_dir)
-    )
 
 
 def get_default_w_dino():
@@ -278,8 +259,38 @@ def get_pc_capability() -> str:
     elif vram_gb >= 7.5:
         verdict = "moderate"
     else:
-        verdict = "tight VRAM (CPU offload)"
+        verdict = "tight VRAM"
     return f"CUDA · {gpu_name} ({vram_gb:.0f} GB VRAM{ram_txt}) — {verdict}"
+
+
+def build_status_payload(force_refresh=True):
+    keys, _, loaded_bins, _ = get_gallery(force_refresh=force_refresh)
+    dino_models = list_model_variants("dino", include_base=False, require_heads=True)
+    siglip_models = list_model_variants("siglip", include_base=False, require_heads=True)
+    dino_train_sources = list_model_variants("dino", include_base=True, require_heads=False)
+    siglip_train_sources = list_model_variants("siglip", include_base=True, require_heads=False)
+    input_faces = (
+        sorted(f for f in os.listdir(FACE_INPUT_DIR) if f.lower().endswith(IMAGE_EXTS))
+        if os.path.isdir(FACE_INPUT_DIR) else []
+    )
+    bins_public = [
+        {"name": b["name"], "count": b["count"], "size_mb": b["size_mb"], "is_main": b["is_main"]}
+        for b in loaded_bins
+    ]
+    return {
+        "device": DEVICE.upper(),
+        "pc_status": get_pc_capability(),
+        "body_count": len(keys),
+        "loaded_bins": bins_public,
+        "has_dino": bool(dino_models),
+        "has_siglip": bool(siglip_models),
+        "dino_models": [{"id": m["id"], "name": m["name"], "kind": m["kind"]} for m in dino_models],
+        "siglip_models": [{"id": m["id"], "name": m["name"], "kind": m["kind"]} for m in siglip_models],
+        "dino_train_sources": [{"id": m["id"], "name": m["name"], "kind": m["kind"]} for m in dino_train_sources],
+        "siglip_train_sources": [{"id": m["id"], "name": m["name"], "kind": m["kind"]} for m in siglip_train_sources],
+        "default_w_dino": get_default_w_dino(),
+        "input_faces": input_faces,
+    }
 
 
 def _append_tool_text(chunk: str) -> None:
@@ -297,22 +308,24 @@ def _append_tool_text(chunk: str) -> None:
                 TOOL_STATE["cur_line"] += ch
 
 
-def _run_tool_worker(tool_id: str, meta: dict) -> None:
+def _run_tool_worker(tool_id: str, meta: dict, extra_args: list[str]) -> None:
     global TOOL_PROC
     script_path = os.path.join(SCRIPT_DIR, meta["file"])
+    cmd = [sys.executable, "-u", "-B", script_path] + list(extra_args)
     t0 = time.perf_counter()
     try:
         if meta.get("gpu"):
             _append_tool_text("[WebUI] Freeing GPU VRAM...\n")
             unload_torch_models()
-        _append_tool_text(f"[WebUI] Starting {meta['file']}...\n\n")
+        cmd_label = " ".join([meta["file"]] + list(extra_args))
+        _append_tool_text(f"[WebUI] Starting {cmd_label}...\n\n")
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
-            [sys.executable, "-u", "-B", script_path],
+            cmd,
             cwd=BASE_DIR,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -333,16 +346,18 @@ def _run_tool_worker(tool_id: str, meta: dict) -> None:
                 break
             _append_tool_text(decoder.decode(chunk, final=False))
         rc = proc.wait()
-        if meta.get("refresh_body") and rc == 0:
-            BODY_SOURCE_CACHE.clear()
-        if "train_" in tool_id and rc == 0:
-            unload_torch_models()
+        need_refresh = bool(meta.get("refresh_assets") and rc == 0)
+        if need_refresh:
+            GALLERY_CACHE.clear()
+            if "train_" in tool_id:
+                unload_torch_models()
         elapsed = round(time.perf_counter() - t0, 1)
         with TOOL_LOCK:
             TOOL_PROC = None
             TOOL_STATE["running"] = False
             TOOL_STATE["returncode"] = rc
             TOOL_STATE["elapsed_sec"] = elapsed
+            TOOL_STATE["refresh_needed"] = need_refresh
             if TOOL_STATE["stop_requested"]:
                 TOOL_STATE["status"] = "stopped"
             elif rc == 0:
@@ -368,24 +383,77 @@ def unload_torch_models():
             torch.cuda.empty_cache()
 
 
-def get_or_load_model(model_type):
-    if model_type in LOADED_MODELS:
-        return LOADED_MODELS[model_type]
+def _index_missing_keys(model_type, backbone, processor, head_body, missing_keys, entry_map, target_w, target_h, use_lab_clahe, do_resize_false):
+    vecs, kept, batch = [], [], []
+    handles = {}
+    try:
+        with torch.inference_mode():
+            for k in tqdm(missing_keys, desc=f"Indexing ({model_type.upper()})", unit="img"):
+                try:
+                    pil_raw = open_pil_from_gallery(k, entry_map, handles)
+                    batch.append(preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe))
+                    kept.append(k)
+                except Exception as e:
+                    print(f"Skipping {k}: {e}")
+                if len(batch) >= INDEX_BATCH_SIZE:
+                    inp = processor(images=batch, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=batch, return_tensors="pt").to(DEVICE)
+                    with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
+                        base = extract_dino_features(backbone, inp["pixel_values"]) if model_type == "dino" else extract_siglip_features(backbone, inp)
+                        vecs.append(head_body(base.float()).cpu().numpy())
+                    batch.clear()
+            if batch:
+                inp = processor(images=batch, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=batch, return_tensors="pt").to(DEVICE)
+                with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
+                    base = extract_dino_features(backbone, inp["pixel_values"]) if model_type == "dino" else extract_siglip_features(backbone, inp)
+                    vecs.append(head_body(base.float()).cpu().numpy())
+    finally:
+        close_bin_handles(handles)
 
-    trained_dir = DINO_DIR if model_type == "dino" else SIGLIP_DIR
-    base_dir = BASE_DINO_DIR if model_type == "dino" else BASE_SIGLIP_DIR
-    index_name = "body_index_dinov3_v2.npz" if model_type == "dino" else "body_index_siglip2_v2.npz"
+    if not vecs:
+        return {}, []
+    return {k: v for k, v in zip(kept, np.vstack(vecs))}, kept
 
-    heads_path = os.path.join(trained_dir, "projection_heads.pt")
+
+def get_or_load_model(model_type, model_id, all_keys, entry_map, gal_sig):
+    model_dir, resolved_id = resolve_model_dir(model_type, model_id)
+    heads_path = os.path.join(model_dir, "projection_heads.pt")
     if not os.path.isfile(heads_path):
         raise FileNotFoundError(f"Checkpoint not found: {heads_path}")
 
-    model_source = trained_dir if os.path.isfile(os.path.join(trained_dir, "config.json")) else base_dir
-    proc_source = trained_dir if os.path.isfile(os.path.join(trained_dir, "preprocessor_config.json")) else base_dir
-    if not os.path.isdir(model_source):
-        raise FileNotFoundError(f"Model not found: {model_source}")
+    ckpt_sig = get_checkpoint_sig(model_dir)
+    existing = LOADED_MODELS.get(model_type)
+    if existing is not None and existing["model_id"] == resolved_id and existing["ckpt_sig"] == ckpt_sig:
+        if existing["gallery_sig"] == gal_sig:
+            return existing
+        # Incremental refresh for newly added/removed *.bin files without reloading backbone
+        cached_map = {k: existing["body_vectors"][i] for i, k in enumerate(existing["valid_bodies"])}
+        missing = [k for k in all_keys if k not in cached_map]
+        if missing:
+            print(f"[WebUI] Incremental index ({model_type.upper()}): {len(missing)} new images...")
+            new_map, _ = _index_missing_keys(
+                model_type, existing["backbone"], existing["processor"], existing["head_body"],
+                missing, entry_map, existing["target_w"], existing["target_h"],
+                existing["use_lab_clahe"], existing["do_resize_false"],
+            )
+            cached_map.update(new_map)
+        valid_bodies = [k for k in all_keys if k in cached_map]
+        body_vectors = np.vstack([cached_map[k] for k in valid_bodies]).astype(np.float32) if valid_bodies else np.empty((0, existing["embed_dim"]), dtype=np.float32)
+        index_path = get_model_index_path(FEATURES_DIR, model_type, resolved_id)
+        np.savez(index_path, body_vectors=body_vectors, body_files=np.array(valid_bodies), ckpt_sig=np.array(ckpt_sig))
+        existing["body_vectors"] = body_vectors
+        existing["valid_bodies"] = valid_bodies
+        existing["body_map"] = {name: i for i, name in enumerate(valid_bodies)}
+        existing["gallery_sig"] = gal_sig
+        return existing
 
-    print(f"[WebUI] Loading {model_type.upper()} from {model_source}...")
+    # Release old variant for this model_type if switching models
+    if existing is not None:
+        del LOADED_MODELS[model_type]
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    print(f"[WebUI] Loading {format_model_label(model_type, resolved_id)} from {model_dir}...")
     ckpt = torch.load(heads_path, map_location=DEVICE, weights_only=False)
     target_size = int(ckpt.get("target_size", 224))
     target_w = int(ckpt.get("target_w", target_size))
@@ -396,8 +464,8 @@ def get_or_load_model(model_type):
     dropout = float(ckpt.get("dropout", 0.2))
     do_resize_false = (model_type == "dino" and (target_w != 224 or target_h != 224))
 
-    processor = load_image_processor(proc_source)
-    full_model = AutoModel.from_pretrained(model_source, local_files_only=True)
+    processor = load_image_processor(model_dir)
+    full_model = AutoModel.from_pretrained(model_dir, local_files_only=True)
     backbone = (full_model if model_type == "dino" else getattr(full_model, "vision_model", full_model)).to(DEVICE).eval()
     if model_type != "dino":
         del full_model
@@ -409,62 +477,45 @@ def get_or_load_model(model_type):
     head_face.eval()
     head_body.eval()
 
-    src_type, src_path, container_idx, body_files = get_body_source()
     os.makedirs(FEATURES_DIR, exist_ok=True)
-    index_path = os.path.join(FEATURES_DIR, index_name)
-    ckpt_sig = f"{os.path.getmtime(heads_path):.6f}_{os.path.getsize(heads_path)}"
-
-    body_vectors = None
-    valid_bodies = body_files
+    index_path = get_model_index_path(FEATURES_DIR, model_type, resolved_id)
+    cached_map = {}
 
     if os.path.isfile(index_path):
         try:
             data = np.load(index_path, allow_pickle=False)
             cached_vecs = data["body_vectors"]
             cached_files = data["body_files"].tolist()
-            if str(data["ckpt_sig"].item()) == ckpt_sig and cached_files == body_files and cached_vecs.shape[0] == len(cached_files):
-                body_vectors = cached_vecs
-                valid_bodies = cached_files
-                print(f"[WebUI] Loaded {model_type.upper()} index ({len(valid_bodies)} images).")
+            if sig_matches(str(data["ckpt_sig"].item()), model_dir) and cached_vecs.shape[0] == len(cached_files):
+                cached_map = {k: cached_vecs[i] for i, k in enumerate(cached_files)}
         except Exception:
-            pass
+            cached_map = {}
 
-    if body_vectors is None:
-        vecs, kept, batch = [], [], []
-        bin_f = open(src_path, "rb") if src_type == "bin" else None
-        try:
-            with torch.inference_mode():
-                for name in tqdm(body_files, desc=f"Indexing ({model_type.upper()})", unit="img"):
-                    try:
-                        pil_raw = open_pil_from_source(src_type, src_path, name, container_idx, bin_f)
-                        batch.append(preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe))
-                        kept.append(name)
-                    except Exception as e:
-                        print(f"Skipping {name}: {e}")
-                    if len(batch) >= INDEX_BATCH_SIZE:
-                        inp = processor(images=batch, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=batch, return_tensors="pt").to(DEVICE)
-                        with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
-                            base = extract_dino_features(backbone, inp["pixel_values"]) if model_type == "dino" else extract_siglip_features(backbone, inp)
-                            vecs.append(head_body(base.float()).cpu().numpy())
-                        batch.clear()
-                if batch:
-                    inp = processor(images=batch, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=batch, return_tensors="pt").to(DEVICE)
-                    with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
-                        base = extract_dino_features(backbone, inp["pixel_values"]) if model_type == "dino" else extract_siglip_features(backbone, inp)
-                        vecs.append(head_body(base.float()).cpu().numpy())
-        finally:
-            if bin_f is not None:
-                bin_f.close()
+    missing = [k for k in all_keys if k not in cached_map]
+    if missing:
+        if cached_map:
+            print(f"[WebUI] Incremental index ({model_type.upper()}): {len(missing)} new / {len(cached_map)} cached...")
+        new_map, _ = _index_missing_keys(
+            model_type, backbone, processor, head_body,
+            missing, entry_map, target_w, target_h, use_lab_clahe, do_resize_false
+        )
+        cached_map.update(new_map)
 
-        body_vectors = np.vstack(vecs)
-        valid_bodies = kept
+    valid_bodies = [k for k in all_keys if k in cached_map]
+    body_vectors = np.vstack([cached_map[k] for k in valid_bodies]).astype(np.float32) if valid_bodies else np.empty((0, embed_dim), dtype=np.float32)
+
+    if missing or not os.path.isfile(index_path):
         np.savez(index_path, body_vectors=body_vectors, body_files=np.array(valid_bodies), ckpt_sig=np.array(ckpt_sig))
 
     bundle = {
         "model_type": model_type,
+        "model_id": resolved_id,
+        "ckpt_sig": ckpt_sig,
+        "gallery_sig": gal_sig,
         "backbone": backbone,
         "processor": processor,
         "head_face": head_face,
+        "head_body": head_body,
         "body_vectors": body_vectors,
         "valid_bodies": valid_bodies,
         "body_map": {name: i for i, name in enumerate(valid_bodies)},
@@ -472,6 +523,7 @@ def get_or_load_model(model_type):
         "target_h": target_h,
         "use_lab_clahe": use_lab_clahe,
         "do_resize_false": do_resize_false,
+        "embed_dim": embed_dim,
     }
     LOADED_MODELS[model_type] = bundle
     return bundle
@@ -484,7 +536,6 @@ def encode_single_face(bundle, pil_img):
         inputs = bundle["processor"](images=[img], do_resize=False, return_tensors="pt").to(DEVICE)
     else:
         inputs = bundle["processor"](images=[img], return_tensors="pt").to(DEVICE)
-
     with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
         base = extract_dino_features(bundle["backbone"], inputs["pixel_values"]) if bundle["model_type"] == "dino" else extract_siglip_features(bundle["backbone"], inputs)
         vec = bundle["head_face"](base.float())
@@ -496,11 +547,11 @@ def zscore_1d(arr):
 
 
 def collect_mode_output(
-    mode_name, sims, names, dino_raw, siglip_raw, top_k, save_to_disk,
+    mode_name, sims, keys, dino_raw, siglip_raw, top_k, save_to_disk,
     stem, orig_ext, raw_input_bytes, pil_face,
-    src_type, src_path, container_idx, bin_f, url_cache
+    entry_map, bin_handles, url_cache
 ):
-    top_indices = np.argsort(sims)[::-1][:min(top_k, len(names))]
+    top_indices = np.argsort(sims)[::-1][:min(top_k, len(keys))]
     saved_dir = ""
 
     if save_to_disk:
@@ -520,27 +571,30 @@ def collect_mode_output(
 
     results = []
     for rank, idx in enumerate(top_indices, 1):
-        body_name = names[idx]
-        if body_name not in url_cache:
-            raw_body = read_source_bytes(src_type, src_path, body_name, container_idx, bin_f)
-            url_cache[body_name] = bytes_to_data_url(raw_body, body_name)
+        bkey = keys[idx]
+        raw_name = entry_map[bkey][2]
+        src_bin = bkey.split(GALLERY_SEP, 1)[0] if GALLERY_SEP in bkey else os.path.basename(entry_map[bkey][1])
+        if bkey not in url_cache:
+            raw_body = read_bytes_from_gallery(bkey, entry_map, bin_handles)
+            url_cache[bkey] = bytes_to_data_url(raw_body, raw_name)
 
         if save_to_disk:
             if mode_name == "ensemble":
                 dst = os.path.join(saved_dir, f"{stem}_{rank}.jpg")
-                save_source_as_jpg(src_type, src_path, body_name, dst, container_idx, bin_f)
+                save_as_jpg_from_gallery(bkey, dst, entry_map, bin_handles)
             else:
-                _, b_ext = os.path.splitext(body_name)
+                _, b_ext = os.path.splitext(raw_name)
                 dst = os.path.join(saved_dir, f"{stem}_{rank}{b_ext}")
-                save_source_original(src_type, src_path, body_name, dst, container_idx, bin_f)
+                save_original_from_gallery(bkey, dst, entry_map, bin_handles)
 
         results.append({
             "rank": rank,
-            "body_name": body_name,
+            "body_name": bkey,
+            "source_bin": src_bin,
             "score": round(float(sims[idx]), 4),
             "dino_cos": round(float(dino_raw[idx]), 4) if dino_raw is not None else None,
             "siglip_cos": round(float(siglip_raw[idx]), 4) if siglip_raw is not None else None,
-            "image_url": url_cache[body_name],
+            "image_url": url_cache[bkey],
         })
 
     return {"results": results, "saved_dir": saved_dir}
@@ -559,6 +613,8 @@ def run_search(payload):
 
     filename = os.path.basename(payload.get("filename") or "query.jpg")
     model_mode = payload.get("model_mode", "ensemble")
+    dino_model_id = str(payload.get("dino_model") or "official")
+    siglip_model_id = str(payload.get("siglip_model") or "official")
     return_all_tabs = bool(payload.get("return_all_tabs", True))
     top_k = max(1, min(10, int(payload.get("top_k", 3))))
     w_dino = max(0.0, min(1.0, float(payload.get("w_dino", get_default_w_dino()))))
@@ -570,16 +626,18 @@ def run_search(payload):
     if not need_dino and not need_siglip:
         raise ValueError(f"Unknown model mode: {model_mode}")
 
-    src_type, src_path, container_idx, _ = get_body_source()
+    all_keys, entry_map, loaded_bins, gal_sig = get_gallery(force_refresh=True)
+    if not all_keys:
+        raise FileNotFoundError("No gallery images found in dataset/*.bin or dataset/bodys/.")
 
     b_dino = b_sig = None
     q_dino = q_sig = None
     with MODEL_LOCK:
         if need_dino:
-            b_dino = get_or_load_model("dino")
+            b_dino = get_or_load_model("dino", dino_model_id, all_keys, entry_map, gal_sig)
             q_dino = encode_single_face(b_dino, pil_face)
         if need_siglip:
-            b_sig = get_or_load_model("siglip")
+            b_sig = get_or_load_model("siglip", siglip_model_id, all_keys, entry_map, gal_sig)
             q_sig = encode_single_face(b_sig, pil_face)
 
     stem, orig_ext = os.path.splitext(filename)
@@ -588,7 +646,7 @@ def run_search(payload):
 
     modes_out = {}
     url_cache = {}
-    bin_f = open(src_path, "rb") if src_type == "bin" else None
+    handles = {}
     try:
         if b_dino is not None and (model_mode == "dino" or (model_mode == "ensemble" and return_all_tabs)):
             dino_sims = b_dino["body_vectors"] @ q_dino
@@ -596,7 +654,7 @@ def run_search(payload):
                 "dino", dino_sims, b_dino["valid_bodies"], dino_sims, None,
                 top_k, (save_to_disk and model_mode == "dino"),
                 stem, orig_ext, raw_input_bytes, pil_face,
-                src_type, src_path, container_idx, bin_f, url_cache
+                entry_map, handles, url_cache
             )
 
         if b_sig is not None and (model_mode == "siglip" or (model_mode == "ensemble" and return_all_tabs)):
@@ -605,31 +663,38 @@ def run_search(payload):
                 "siglip", sig_sims, b_sig["valid_bodies"], None, sig_sims,
                 top_k, (save_to_disk and model_mode == "siglip"),
                 stem, orig_ext, raw_input_bytes, pil_face,
-                src_type, src_path, container_idx, bin_f, url_cache
+                entry_map, handles, url_cache
             )
 
         if model_mode == "ensemble" and b_dino is not None and b_sig is not None:
             common_names = [n for n in b_dino["valid_bodies"] if n in b_sig["body_map"]]
             d_idx = [b_dino["body_map"][n] for n in common_names]
             s_idx = [b_sig["body_map"][n] for n in common_names]
-
             dino_raw = b_dino["body_vectors"][d_idx] @ q_dino
             siglip_raw = b_sig["body_vectors"][s_idx] @ q_sig
             d_score = zscore_1d(dino_raw) if use_zscore else dino_raw
             s_score = zscore_1d(siglip_raw) if use_zscore else siglip_raw
             ens_sims = w_dino * d_score + (1.0 - w_dino) * s_score
-
             modes_out["ensemble"] = collect_mode_output(
                 "ensemble", ens_sims, common_names, dino_raw, siglip_raw,
                 top_k, save_to_disk, stem, orig_ext, raw_input_bytes, pil_face,
-                src_type, src_path, container_idx, bin_f, url_cache
+                entry_map, handles, url_cache
             )
     finally:
-        if bin_f is not None:
-            bin_f.close()
+        close_bin_handles(handles)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    return {"modes": modes_out, "elapsed_ms": elapsed_ms, "primary_mode": model_mode}
+    return {
+        "modes": modes_out,
+        "elapsed_ms": elapsed_ms,
+        "primary_mode": model_mode,
+        "used_dino": format_model_label("dino", b_dino["model_id"]) if b_dino else "",
+        "used_siglip": format_model_label("siglip", b_sig["model_id"]) if b_sig else "",
+        "loaded_bins": [
+            {"name": b["name"], "count": b["count"], "size_mb": b["size_mb"], "is_main": b["is_main"]}
+            for b in loaded_bins
+        ],
+    }
 
 
 class WebHandler(BaseHTTPRequestHandler):
@@ -665,25 +730,10 @@ class WebHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/status":
             try:
-                src_type, src_path, _, body_files = get_body_source()
-                input_faces = (
-                    sorted(f for f in os.listdir(FACE_INPUT_DIR) if f.lower().endswith(IMAGE_EXTS))
-                    if os.path.isdir(FACE_INPUT_DIR) else []
-                )
-                self._send_json({
-                    "device": DEVICE.upper(),
-                    "body_count": len(body_files),
-                    "body_source": os.path.basename(src_path) if src_type == "bin" else "dataset/bodys",
-                    "has_dino": is_model_available("dino"),
-                    "has_siglip": is_model_available("siglip"),
-                    "pc_status": get_pc_capability(),
-                    "default_w_dino": get_default_w_dino(),
-                    "input_faces": input_faces,
-                })
+                self._send_json(build_status_payload(force_refresh=True))
             except Exception as e:
                 self._send_json({"error": str(e)}, status=500)
             return
-
 
         if parsed.path == "/api/tool_status":
             with TOOL_LOCK:
@@ -691,6 +741,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 if TOOL_STATE["cur_line"]:
                     lines.append(TOOL_STATE["cur_line"])
                 elapsed = round(time.perf_counter() - TOOL_STATE["started_at"], 1) if TOOL_STATE["running"] else TOOL_STATE["elapsed_sec"]
+                refresh_flag = TOOL_STATE["refresh_needed"]
+                if not TOOL_STATE["running"] and refresh_flag:
+                    TOOL_STATE["refresh_needed"] = False
                 snap = {
                     "running": TOOL_STATE["running"],
                     "tool_id": TOOL_STATE["tool_id"],
@@ -698,6 +751,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     "status": TOOL_STATE["status"],
                     "returncode": TOOL_STATE["returncode"],
                     "elapsed_sec": elapsed,
+                    "refresh_needed": refresh_flag,
                     "log": "\n".join(lines[-250:]),
                 }
             self._send_json(snap)
@@ -712,6 +766,13 @@ class WebHandler(BaseHTTPRequestHandler):
             payload = json.loads(body.decode("utf-8"))
         except Exception:
             self._send_json({"error": "Invalid JSON"}, status=400)
+            return
+
+        if self.path == "/api/refresh":
+            try:
+                self._send_json(build_status_payload(force_refresh=True))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
             return
 
         if self.path == "/api/load_input_face":
@@ -730,12 +791,10 @@ class WebHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/search":
             try:
-                res = run_search(payload)
-                self._send_json(res)
+                self._send_json(run_search(payload))
             except Exception as e:
                 self._send_json({"error": str(e)}, status=500)
             return
-
 
         if self.path == "/api/clear_results":
             try:
@@ -763,6 +822,27 @@ class WebHandler(BaseHTTPRequestHandler):
             if not os.path.isfile(os.path.join(SCRIPT_DIR, meta["file"])):
                 self._send_json({"error": f"File not found: {meta['file']}"}, status=404)
                 return
+
+            extra_args = []
+            if tool_id == "pack_dataset":
+                bname = sanitize_bin_name(payload.get("bin_name") or "bodys_custom", default_name="bodys_custom.bin")
+                extra_args = ["--name", bname]
+            elif tool_id in ("train_dinov3", "train_siglip2"):
+                base_m = str(payload.get("base_model") or "official").strip()
+                default_save = "dinov3_custom" if tool_id == "train_dinov3" else "siglip2_custom"
+                raw_save = str(payload.get("save_name") or "").strip()
+                save_arg = "official" if raw_save.lower() == "official" else sanitize_model_name(raw_save, default_name=default_save)
+                extra_args = ["--base-model", base_m, "--save-name", save_arg]
+            elif tool_id == "find_ensemble":
+                extra_args = [
+                    "--dino-model", str(payload.get("dino_model") or "official"),
+                    "--siglip-model", str(payload.get("siglip_model") or "official"),
+                ]
+            elif tool_id == "find_dinov3":
+                extra_args = ["--dino-model", str(payload.get("dino_model") or "official")]
+            elif tool_id == "find_siglip2":
+                extra_args = ["--siglip-model", str(payload.get("siglip_model") or "official")]
+
             with TOOL_LOCK:
                 if TOOL_STATE["running"]:
                     self._send_json({"error": f"{TOOL_STATE['script']} is already running."}, status=409)
@@ -777,7 +857,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 TOOL_STATE["started_at"] = time.perf_counter()
                 TOOL_STATE["elapsed_sec"] = 0.0
                 TOOL_STATE["stop_requested"] = False
-            threading.Thread(target=_run_tool_worker, args=(tool_id, meta), daemon=True).start()
+                TOOL_STATE["refresh_needed"] = False
+            threading.Thread(target=_run_tool_worker, args=(tool_id, meta, extra_args), daemon=True).start()
             self._send_json({"started": True, "script": meta["file"]})
             return
 
@@ -800,8 +881,10 @@ def main():
     if not os.path.isfile(HTML_PATH):
         raise FileNotFoundError(f"UI file not found: {HTML_PATH}")
 
-    src_type, src_path, _, body_files = get_body_source()
-    print(f"Device: {DEVICE.upper()} | Gallery ({len(body_files)} images): {src_path}")
+    keys, _, loaded_bins, _ = get_gallery(force_refresh=True)
+    bins_txt = ", ".join(f"{b['name']} ({b['count']})" for b in loaded_bins) or "NONE"
+    print(f"Device: {DEVICE.upper()} | Total gallery images: {len(keys)}")
+    print(f"Loaded bins: {bins_txt}")
 
     server = None
     port = START_PORT

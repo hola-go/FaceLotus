@@ -3,19 +3,18 @@ import sys
 
 sys.dont_write_bytecode = True
 
-# --- PROJECT PATHS (script resides in scripts/, root one level up) ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
 for _p in (SCRIPT_DIR, BASE_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# --- PROJECT-LOCAL CACHES (BEFORE ML IMPORTS) ---
 os.environ["HF_HOME"] = os.path.join(BASE_DIR, "huggingface_cache")
 os.environ["TORCH_HOME"] = os.path.join(BASE_DIR, "torch_cache")
 os.environ["HF_HUB_OFFLINE"] = "1"
 
 import shutil
+import argparse
 import numpy as np
 import cv2
 import torch
@@ -27,23 +26,25 @@ from transformers import AutoImageProcessor, AutoModel
 
 from pack_dataset import (
     IMAGE_EXTS,
-    resolve_image_source,
-    read_container_index,
-    list_source_images,
-    open_pil_from_source,
-    save_source_original,
+    build_gallery_manifest,
+    open_pil_from_gallery,
+    save_original_from_gallery,
+    close_bin_handles,
+)
+from model_registry import (
+    resolve_model_dir,
+    get_model_index_path,
+    get_checkpoint_sig,
+    sig_matches,
+    format_model_label,
 )
 
-# --- PATHS ---
 FACE_INPUT_DIR = os.path.join(BASE_DIR, "input_faces")
-BODY_DIR = os.path.join(BASE_DIR, "dataset", "bodys")
-BODY_BIN = os.path.join(BASE_DIR, "dataset", "bodys.bin")
+DATASET_DIR = os.path.join(BASE_DIR, "dataset")
+BODY_DIR = os.path.join(DATASET_DIR, "bodys")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output_matche", "DINOv3")
 FEATURES_DIR = os.path.join(BASE_DIR, "features")
-BASE_MODEL_DIR = os.path.join(BASE_DIR, "models_base", "dinov3-vitb16")
-TRAINED_DIR = os.path.join(BASE_DIR, "models_trained", "dinov3_geom")
 
-# --- SETTINGS ---
 TOP_K = 3
 BATCH_SIZE = 32
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -74,80 +75,91 @@ def preprocess_pil(img, target_w=224, target_h=224, use_lab_clahe=False):
         l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
         arr = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
         img = Image.fromarray(arr)
-
     img = ImageOps.contain(img, (target_w, target_h), method=BICUBIC)
     dw = target_w - img.width
     dh = target_h - img.height
-    padding = (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2)
-    return ImageOps.expand(img, padding, fill=(128, 128, 128))
+    return ImageOps.expand(img, (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2), fill=(128, 128, 128))
 
 
 def extract_cls_and_patch_features(model, pixel_values):
     outputs = model(pixel_values=pixel_values)
     hidden = outputs.last_hidden_state
     cls_tok = F.normalize(hidden[:, 0, :], p=2, dim=-1)
-
     n_register = getattr(model.config, "num_register_tokens", 4)
     patch_tokens = hidden[:, 1 + n_register:, :]
     if patch_tokens.shape[1] == 0:
         patch_tokens = hidden[:, 1:, :]
     patch_mean = F.normalize(patch_tokens.mean(dim=1), p=2, dim=-1)
-
     return torch.cat([cls_tok, patch_mean], dim=-1)
 
 
 @torch.inference_mode()
-def embed_source(
-    source_type, source_path, files, model, processor, head,
-    target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, container_index, desc
-):
-    vectors = []
-    valid_names = []
-    batch = []
+def embed_gallery(keys, entry_map, model, processor, head, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, desc):
+    vectors, valid_keys, batch = [], [], []
+    handles = {}
 
     def run_batch(b):
-        if do_resize_false:
-            inputs = processor(images=b, do_resize=False, return_tensors="pt").to(DEVICE)
-        else:
-            inputs = processor(images=b, return_tensors="pt").to(DEVICE)
+        inp = processor(images=b, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=b, return_tensors="pt").to(DEVICE)
         with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
-            base = extract_cls_and_patch_features(model, inputs["pixel_values"])
+            base = extract_cls_and_patch_features(model, inp["pixel_values"])
             vec = head(base.float())
         return vec.cpu().numpy()
 
-    bin_f = open(source_path, "rb") if source_type == "bin" else None
     try:
-        for name in tqdm(files, desc=desc, unit="img"):
+        for k in tqdm(keys, desc=desc, unit="img"):
             try:
-                pil_raw = open_pil_from_source(source_type, source_path, name, container_index, bin_f)
-                img = preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe)
-                batch.append(img)
-                valid_names.append(name)
+                pil_raw = open_pil_from_gallery(k, entry_map, handles)
+                batch.append(preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe))
+                valid_keys.append(k)
             except Exception as e:
-                print(f"\nSkipping {name}: {e}")
-
+                print(f"\nSkipping {k}: {e}")
             if len(batch) >= BATCH_SIZE:
                 vectors.append(run_batch(batch))
                 batch.clear()
-
         if batch:
             vectors.append(run_batch(batch))
     finally:
-        if bin_f is not None:
-            bin_f.close()
+        close_bin_handles(handles)
+
+    if not vectors:
+        return np.empty((0, embed_dim), dtype=np.float32), []
+    return np.vstack(vectors), valid_keys
+
+
+@torch.inference_mode()
+def embed_dir(folder, files, model, processor, head, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, desc):
+    vectors, valid_names, batch = [], [], []
+
+    def run_batch(b):
+        inp = processor(images=b, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=b, return_tensors="pt").to(DEVICE)
+        with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
+            base = extract_cls_and_patch_features(model, inp["pixel_values"])
+            vec = head(base.float())
+        return vec.cpu().numpy()
+
+    for name in tqdm(files, desc=desc, unit="img"):
+        try:
+            with Image.open(os.path.join(folder, name)) as im:
+                batch.append(preprocess_pil(im.convert("RGB"), target_w, target_h, use_lab_clahe))
+            valid_names.append(name)
+        except Exception as e:
+            print(f"\nSkipping {name}: {e}")
+        if len(batch) >= BATCH_SIZE:
+            vectors.append(run_batch(batch))
+            batch.clear()
+    if batch:
+        vectors.append(run_batch(batch))
 
     if not vectors:
         return np.empty((0, embed_dim), dtype=np.float32), []
     return np.vstack(vectors), valid_names
 
 
-def load_or_build_body_index(
-    source_type, source_path, body_files, container_index, model, processor,
-    head_body, heads_path, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false
-):
+def load_or_build_gallery_index(keys, entry_map, model, processor, head_body, model_dir, model_id, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false):
     os.makedirs(FEATURES_DIR, exist_ok=True)
-    index_path = os.path.join(FEATURES_DIR, "body_index_dinov3_v2.npz")
-    ckpt_sig = f"{os.path.getmtime(heads_path):.6f}_{os.path.getsize(heads_path)}"
+    index_path = get_model_index_path(FEATURES_DIR, "dino", model_id)
+    ckpt_sig = get_checkpoint_sig(model_dir)
+    cached_map = {}
 
     if os.path.isfile(index_path):
         try:
@@ -155,33 +167,46 @@ def load_or_build_body_index(
             cached_sig = str(data["ckpt_sig"].item())
             cached_files = data["body_files"].tolist()
             cached_vecs = data["body_vectors"]
-            if cached_sig == ckpt_sig and cached_files == body_files and cached_vecs.shape[0] == len(cached_files):
-                print("Loaded cached gallery index (DINOv3).")
-                return cached_vecs, cached_files
-            print("Model or gallery changed — rebuilding index...")
+            if sig_matches(cached_sig, model_dir) and cached_vecs.shape[0] == len(cached_files):
+                if cached_files == keys:
+                    print(f"Loaded cached gallery index (DINOv3: {len(keys)} images).")
+                    return cached_vecs, cached_files
+                cached_map = {k: cached_vecs[i] for i, k in enumerate(cached_files)}
         except Exception:
-            print("Index cache corrupted — rebuilding...")
+            cached_map = {}
 
-    body_vectors, valid_bodies = embed_source(
-        source_type, source_path, body_files, model, processor, head_body,
-        target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, container_index,
-        desc="Indexing gallery (DINOv3)"
-    )
-    if valid_bodies:
-        np.savez(
-            index_path,
-            body_vectors=body_vectors,
-            body_files=np.array(valid_bodies),
-            ckpt_sig=np.array(ckpt_sig),
+    missing = [k for k in keys if k not in cached_map]
+    if missing:
+        if cached_map:
+            print(f"Incremental indexing (DINOv3): {len(missing)} new / {len(keys) - len(missing)} cached...")
+        new_vecs, valid_new = embed_gallery(
+            missing, entry_map, model, processor, head_body,
+            target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
+            desc="Indexing gallery (DINOv3)"
         )
-        print(f"Gallery index saved: {index_path}")
-    return body_vectors, valid_bodies
+        for i, k in enumerate(valid_new):
+            cached_map[k] = new_vecs[i]
+
+    final_keys = [k for k in keys if k in cached_map]
+    if not final_keys:
+        return np.empty((0, embed_dim), dtype=np.float32), []
+    final_vecs = np.vstack([cached_map[k] for k in final_keys]).astype(np.float32)
+
+    np.savez(index_path, body_vectors=final_vecs, body_files=np.array(final_keys), ckpt_sig=np.array(ckpt_sig))
+    print(f"Gallery index saved: {index_path} ({len(final_keys)} images)")
+    return final_vecs, final_keys
 
 
 def main():
-    heads_path = os.path.join(TRAINED_DIR, "projection_heads.pt")
-    if not os.path.isdir(TRAINED_DIR) or not os.path.isfile(heads_path):
-        raise FileNotFoundError(f"Trained model not found in {TRAINED_DIR}. Run training first: train_DINOv3.py")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dino-model", default="", help="official | custom:<name>")
+    args = parser.parse_args()
+
+    model_req = args.dino_model or os.environ.get("DINO_MODEL_ID", "") or "official"
+    model_dir, model_id = resolve_model_dir("dino", model_req)
+    heads_path = os.path.join(model_dir, "projection_heads.pt")
+    if not os.path.isfile(heads_path):
+        raise FileNotFoundError(f"Trained model not found: {model_dir}")
 
     if not os.path.isdir(FACE_INPUT_DIR):
         raise FileNotFoundError(f"Folder not found: {FACE_INPUT_DIR}")
@@ -190,21 +215,15 @@ def main():
         print(f"No images in {FACE_INPUT_DIR}.")
         return
 
-    body_source_type, body_source_path = resolve_image_source(BODY_DIR, BODY_BIN)
-    if body_source_type is None:
-        raise FileNotFoundError(f"Neither {BODY_BIN} nor {BODY_DIR} found")
-    body_index = read_container_index(body_source_path) if body_source_type == "bin" else None
-    body_input_files = list_source_images(body_source_type, body_source_path, body_index)
-    if not body_input_files:
-        print("No images found in bodys.")
+    keys, entry_map, loaded_bins = build_gallery_manifest(DATASET_DIR, BODY_DIR)
+    if not keys:
+        print("No gallery images found in dataset/*.bin or dataset/bodys/.")
         return
 
-    model_source = TRAINED_DIR if os.path.isfile(os.path.join(TRAINED_DIR, "config.json")) else BASE_MODEL_DIR
-    proc_source = TRAINED_DIR if os.path.isfile(os.path.join(TRAINED_DIR, "preprocessor_config.json")) else BASE_MODEL_DIR
-    if not os.path.isdir(model_source):
-        raise FileNotFoundError(f"Model not found: DINOv3: {model_source}")
+    bins_txt = ", ".join(f"{b['name']} ({b['count']})" for b in loaded_bins)
+    print(f"Device: {DEVICE.upper()} | Model: {format_model_label('dino', model_id)}")
+    print(f"Loaded bins: {bins_txt}")
 
-    print(f"Device: {DEVICE.upper()} | Model: {model_source} | Gallery: {body_source_path}")
     ckpt = torch.load(heads_path, map_location=DEVICE, weights_only=False)
     target_size = int(ckpt.get("target_size", 224))
     target_w = int(ckpt.get("target_w", target_size))
@@ -215,8 +234,8 @@ def main():
     dropout = float(ckpt.get("dropout", 0.2))
     do_resize_false = (target_w != 224 or target_h != 224)
 
-    processor = AutoImageProcessor.from_pretrained(proc_source, local_files_only=True)
-    model = AutoModel.from_pretrained(model_source, local_files_only=True).to(DEVICE).eval()
+    processor = AutoImageProcessor.from_pretrained(model_dir, local_files_only=True)
+    model = AutoModel.from_pretrained(model_dir, local_files_only=True).to(DEVICE).eval()
 
     head_face = ProjectionHead(feature_dim, embed_dim, dropout).to(DEVICE)
     head_body = ProjectionHead(feature_dim, embed_dim, dropout).to(DEVICE)
@@ -225,46 +244,41 @@ def main():
     head_face.eval()
     head_body.eval()
 
-    body_vectors, body_files = load_or_build_body_index(
-        body_source_type, body_source_path, body_input_files, body_index,
-        model, processor, head_body, heads_path, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false
+    body_vectors, body_keys = load_or_build_gallery_index(
+        keys, entry_map, model, processor, head_body, model_dir, model_id,
+        target_w, target_h, use_lab_clahe, embed_dim, do_resize_false
     )
-    face_vectors, face_files = embed_source(
-        "dir", FACE_INPUT_DIR, face_input_files, model, processor, head_face,
-        target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, None,
+    face_vectors, face_files = embed_dir(
+        FACE_INPUT_DIR, face_input_files, model, processor, head_face,
+        target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
         desc="Encoding input faces (DINOv3)"
     )
 
-    if not face_files or not body_files:
+    if not face_files or not body_keys:
         print("Failed to extract embeddings.")
         return
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     sim = face_vectors @ body_vectors.T
     used_slugs = set()
+    handles = {}
 
-    bin_f = open(body_source_path, "rb") if body_source_type == "bin" else None
     try:
         for i, face_name in enumerate(face_files):
             stem, f_ext = os.path.splitext(face_name)
             face_slug = stem if stem not in used_slugs else f"{stem}_{f_ext.lstrip('.')}"
             used_slugs.add(face_slug)
 
-            face_src = os.path.join(FACE_INPUT_DIR, face_name)
-            face_dst = os.path.join(OUTPUT_DIR, f"{face_slug}_0{f_ext}")
-            shutil.copy2(face_src, face_dst)
-
-            top = np.argsort(sim[i])[::-1][:min(TOP_K, len(body_files))]
+            shutil.copy2(os.path.join(FACE_INPUT_DIR, face_name), os.path.join(OUTPUT_DIR, f"{face_slug}_0{f_ext}"))
+            top = np.argsort(sim[i])[::-1][:min(TOP_K, len(body_keys))]
             for rank, idx in enumerate(top, 1):
-                body_name = body_files[idx]
-                _, b_ext = os.path.splitext(body_name)
+                bkey = body_keys[idx]
+                _, b_ext = os.path.splitext(entry_map[bkey][2])
                 dst = os.path.join(OUTPUT_DIR, f"{face_slug}_{rank}{b_ext}")
-                save_source_original(body_source_type, body_source_path, body_name, dst, body_index, bin_f)
-
+                save_original_from_gallery(bkey, dst, entry_map, handles)
             print(f"{face_name}: saved to {OUTPUT_DIR} ({face_slug}_0..{len(top)})")
     finally:
-        if bin_f is not None:
-            bin_f.close()
+        close_bin_handles(handles)
 
     print(f"\n[OK] Done! Results: {OUTPUT_DIR}")
 

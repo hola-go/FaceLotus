@@ -3,11 +3,12 @@ import sys
 
 sys.dont_write_bytecode = True
 
-# --- PROJECT PATHS (script resides in scripts/, root one level up) ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
+for _p in (SCRIPT_DIR, BASE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-# --- PROJECT-LOCAL CACHES (BEFORE ML IMPORTS) ---
 os.environ["HF_HOME"] = os.path.join(BASE_DIR, "huggingface_cache")
 os.environ["TORCH_HOME"] = os.path.join(BASE_DIR, "torch_cache")
 os.environ["HF_HUB_OFFLINE"] = "1"
@@ -15,6 +16,7 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 import json
 import math
 import random
+import argparse
 import numpy as np
 import cv2
 import torch
@@ -27,20 +29,20 @@ from PIL import Image, ImageOps
 from tqdm import tqdm
 from transformers import AutoImageProcessor, AutoProcessor, AutoModel
 
-# --- PATHS ---
+from model_registry import resolve_model_dir, resolve_save_dir, format_model_label
+
 FACES_DIR = os.path.join(BASE_DIR, "dataset", "faces")
 BODY_DIR = os.path.join(BASE_DIR, "dataset", "bodys")
-MODEL_NAME = os.path.join(BASE_DIR, "models_base", "siglip2-base")
-MODEL_SAVE_DIR = os.path.join(BASE_DIR, "models_trained", "siglip2_geom")
 
-# --- SETTINGS ---
 SEED = 42
-BATCH_SIZE = 16          # Can be increased to 24 or 32 on 12+ GB VRAM
+BATCH_SIZE = 16
 EPOCHS = 25
 PATIENCE = 6
 WARMUP_EPOCHS = 2
-BACKBONE_LR = 1e-5
-HEAD_LR = 2e-4
+BACKBONE_LR_FRESH = 1e-5
+HEAD_LR_FRESH = 2e-4
+BACKBONE_LR_CONT = 2e-6
+HEAD_LR_CONT = 5e-5
 WEIGHT_DECAY = 1e-2
 EMBED_DIM = 256
 DROPOUT = 0.2
@@ -94,7 +96,6 @@ def build_pairs(faces_dir, body_dir):
     else:
         pairs = list(zip(face_files, body_files))
         print(f"Warning: filenames differ, matched by sorted order ({len(pairs)}).")
-        print("Check first 5 pairs:")
         for f, b in pairs[:5]:
             print(f"  {f}  <-->  {b}")
 
@@ -170,7 +171,6 @@ def extract_siglip_features(vision_model, pixel_values, pixel_attention_mask=Non
 
     pooler = getattr(outputs, "pooler_output", None)
     hidden = getattr(outputs, "last_hidden_state", None)
-
     if pooler is None and hidden is None:
         raise RuntimeError("Unexpected SigLIP2 vision_model output format")
 
@@ -260,9 +260,31 @@ def encode_body_gallery(vision_model, head_body, processor, body_files, target_s
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base-model", default="", help="official | base | custom:<name> | path")
+    parser.add_argument("--save-name", default="", help="Folder name inside models_custom/ (or 'official')")
+    args = parser.parse_args()
+
     set_seed()
-    if not os.path.isdir(MODEL_NAME):
-        raise FileNotFoundError(f"Local model SigLIP2 not found: {MODEL_NAME}")
+    base_req = args.base_model or os.environ.get("TRAIN_BASE_MODEL", "") or "official"
+    save_req = args.save_name or os.environ.get("TRAIN_SAVE_NAME", "")
+
+    model_src_dir, parent_id = resolve_model_dir("siglip", base_req)
+    if not os.path.isdir(model_src_dir) or not os.path.isfile(os.path.join(model_src_dir, "config.json")):
+        if not args.base_model and not os.environ.get("TRAIN_BASE_MODEL"):
+            alt_dir, alt_id = resolve_model_dir("siglip", "base")
+            if os.path.isdir(alt_dir) and os.path.isfile(os.path.join(alt_dir, "config.json")):
+                model_src_dir, parent_id = alt_dir, alt_id
+        if not os.path.isdir(model_src_dir) or not os.path.isfile(os.path.join(model_src_dir, "config.json")):
+            raise FileNotFoundError(f"Starting SigLIP2 model not found: {model_src_dir}")
+
+    save_dir, save_id = resolve_save_dir("siglip", save_req or "siglip2_custom")
+    src_heads_path = os.path.join(model_src_dir, "projection_heads.pt")
+    is_continue = os.path.isfile(src_heads_path)
+
+    print(f"Start model : {format_model_label('siglip', parent_id)} -> {model_src_dir}")
+    print(f"Save target : {format_model_label('siglip', save_id)} -> {save_dir}")
+    print(f"Mode        : {'CONTINUE fine-tuning (existing heads loaded)' if is_continue else 'FRESH training (new heads)'}")
 
     pairs = build_pairs(FACES_DIR, BODY_DIR)
     n = len(pairs)
@@ -281,11 +303,9 @@ def main():
     train_idx = indices[n_test + n_val:]
     print(f"Split: Train={len(train_idx)} | Val={len(val_idx)} | Test={len(test_idx)}")
 
-    print(f"Device: {DEVICE.upper()} | Full fine-tuning SigLIP2...")
-    processor = load_image_processor(MODEL_NAME)
-    full_model = AutoModel.from_pretrained(MODEL_NAME, local_files_only=True).to(DEVICE)
+    processor = load_image_processor(model_src_dir)
+    full_model = AutoModel.from_pretrained(model_src_dir, local_files_only=True).to(DEVICE)
 
-    # Freeze unused text tower and unfreeze full vision model
     for p in full_model.parameters():
         p.requires_grad = False
     vision_model = getattr(full_model, "vision_model", full_model)
@@ -295,19 +315,33 @@ def main():
     vision_cfg = getattr(full_model.config, "vision_config", full_model.config)
     hidden_size = int(vision_cfg.hidden_size)
     feature_dim = hidden_size * 2
-
     size_cfg = getattr(processor, "size", {}) or {}
     target_size = int(size_cfg.get("height") or size_cfg.get("shortest_edge") or 224)
+    embed_dim = EMBED_DIM
+    dropout = DROPOUT
+    use_lab_clahe = USE_LAB_CLAHE
 
-    head_face = ProjectionHead(feature_dim, EMBED_DIM, DROPOUT).to(DEVICE)
-    head_body = ProjectionHead(feature_dim, EMBED_DIM, DROPOUT).to(DEVICE)
+    if is_continue:
+        src_ckpt = torch.load(src_heads_path, map_location=DEVICE, weights_only=False)
+        target_size = int(src_ckpt.get("target_size", target_size))
+        use_lab_clahe = bool(src_ckpt.get("use_lab_clahe", use_lab_clahe))
+        feature_dim = int(src_ckpt.get("feature_dim", feature_dim))
+        embed_dim = int(src_ckpt.get("embed_dim", embed_dim))
+        dropout = float(src_ckpt.get("dropout", dropout))
+
+    head_face = ProjectionHead(feature_dim, embed_dim, dropout).to(DEVICE)
+    head_body = ProjectionHead(feature_dim, embed_dim, dropout).to(DEVICE)
+    if is_continue:
+        head_face.load_state_dict(src_ckpt["face_head"])
+        head_body.load_state_dict(src_ckpt["body_head"])
+
     logit_scale = nn.Parameter(torch.tensor(np.log(1.0 / 0.07), dtype=torch.float32, device=DEVICE))
 
     def make_loader(ids, augment=False, shuffle=False):
         ds = PairedDataset(
             [face_files[i] for i in ids],
             [body_files[i] for i in ids],
-            processor, target_size, USE_LAB_CLAHE, augment=augment
+            processor, target_size, use_lab_clahe, augment=augment
         )
         return DataLoader(
             ds, batch_size=BATCH_SIZE, shuffle=shuffle,
@@ -318,14 +352,17 @@ def main():
     val_loader = make_loader(val_idx, augment=False, shuffle=False)
     test_loader = make_loader(test_idx, augment=False, shuffle=False)
 
+    backbone_lr = BACKBONE_LR_CONT if is_continue else BACKBONE_LR_FRESH
+    head_lr = HEAD_LR_CONT if is_continue else HEAD_LR_FRESH
+
     head_params = list(head_face.parameters()) + list(head_body.parameters()) + [logit_scale]
     backbone_params = list(vision_model.parameters())
     all_params = backbone_params + head_params
 
     optimizer = optim.AdamW(
         [
-            {"params": backbone_params, "lr": BACKBONE_LR},
-            {"params": head_params, "lr": HEAD_LR},
+            {"params": backbone_params, "lr": backbone_lr},
+            {"params": head_params, "lr": head_lr},
         ],
         weight_decay=WEIGHT_DECAY,
     )
@@ -339,13 +376,23 @@ def main():
     scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
     scaler = torch.amp.GradScaler("cuda", enabled=(DEVICE == "cuda"))
 
-    os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
-    heads_path = os.path.join(MODEL_SAVE_DIR, "projection_heads.pt")
+    os.makedirs(save_dir, exist_ok=True)
+    heads_path = os.path.join(save_dir, "projection_heads.pt")
 
     best_mrr = -1.0
+    baseline_metrics = None
     best_epoch = 0
     patience_cnt = 0
     history = []
+
+    if is_continue:
+        val_f_z = encode_faces(vision_model, head_face, val_loader)
+        gallery_z = encode_body_gallery(vision_model, head_body, processor, body_files, target_size, use_lab_clahe)
+        baseline_metrics = retrieval_metrics(val_f_z, gallery_z, val_idx)
+        print(
+            f"Baseline (BEFORE) | val_top1={baseline_metrics['top1']:.3f} | "
+            f"val_top3={baseline_metrics['top3']:.3f} | val_mrr={baseline_metrics['mrr']:.4f}"
+        )
 
     for epoch in range(1, EPOCHS + 1):
         vision_model.train()
@@ -397,7 +444,7 @@ def main():
         scheduler.step()
 
         val_f_z = encode_faces(vision_model, head_face, val_loader)
-        gallery_z = encode_body_gallery(vision_model, head_body, processor, body_files, target_size, USE_LAB_CLAHE)
+        gallery_z = encode_body_gallery(vision_model, head_body, processor, body_files, target_size, use_lab_clahe)
         metrics = retrieval_metrics(val_f_z, gallery_z, val_idx)
 
         avg_loss = total_loss / max(1, steps)
@@ -412,20 +459,23 @@ def main():
             best_epoch = epoch
             patience_cnt = 0
 
-            full_model.save_pretrained(MODEL_SAVE_DIR)
-            processor.save_pretrained(MODEL_SAVE_DIR)
+            full_model.save_pretrained(save_dir)
+            processor.save_pretrained(save_dir)
             torch.save(
                 {
+                    "model_type": "siglip",
+                    "parent_model": parent_id,
                     "face_head": head_face.state_dict(),
                     "body_head": head_body.state_dict(),
                     "hidden_size": hidden_size,
                     "feature_dim": feature_dim,
-                    "embed_dim": EMBED_DIM,
-                    "dropout": DROPOUT,
+                    "embed_dim": embed_dim,
+                    "dropout": dropout,
                     "target_size": target_size,
-                    "use_lab_clahe": USE_LAB_CLAHE,
+                    "use_lab_clahe": use_lab_clahe,
                     "best_epoch": best_epoch,
                     "validation_metrics": metrics,
+                    "baseline_metrics": baseline_metrics,
                     "seed": SEED,
                 },
                 heads_path,
@@ -437,26 +487,30 @@ def main():
                 print(f"Early stopping at epoch {epoch}: val_mrr did not improve for {PATIENCE} epochs.")
                 break
 
-    best_full = AutoModel.from_pretrained(MODEL_SAVE_DIR, local_files_only=True).to(DEVICE).eval()
+    best_full = AutoModel.from_pretrained(save_dir, local_files_only=True).to(DEVICE).eval()
     best_vision = getattr(best_full, "vision_model", best_full)
     ckpt = torch.load(heads_path, map_location=DEVICE, weights_only=False)
     head_face.load_state_dict(ckpt["face_head"])
     head_body.load_state_dict(ckpt["body_head"])
 
     test_f_z = encode_faces(best_vision, head_face, test_loader)
-    gallery_z = encode_body_gallery(best_vision, head_body, processor, body_files, target_size, USE_LAB_CLAHE)
+    gallery_z = encode_body_gallery(best_vision, head_body, processor, body_files, target_size, use_lab_clahe)
     test_metrics = retrieval_metrics(test_f_z, gallery_z, test_idx)
 
-    report_path = os.path.join(MODEL_SAVE_DIR, "training_report.json")
+    report_path = os.path.join(save_dir, "training_report.json")
     with open(report_path, "w", encoding="utf-8") as fp:
         json.dump(
             {
+                "model_type": "siglip",
+                "parent_model": parent_id,
+                "save_id": save_id,
                 "pairs": n,
                 "train_count": len(train_idx),
                 "val_count": len(val_idx),
                 "test_count": len(test_idx),
-                "use_lab_clahe": USE_LAB_CLAHE,
+                "use_lab_clahe": use_lab_clahe,
                 "target_size": target_size,
+                "baseline_metrics": baseline_metrics,
                 "best_epoch": best_epoch,
                 "best_val_mrr": best_mrr,
                 "test_metrics": test_metrics,
@@ -471,7 +525,7 @@ def main():
         f"\n[OK] Best epoch: {best_epoch}\n"
         f"TEST (out of {n} gallery images): Top-1={test_metrics['top1']:.3f}, "
         f"Top-3={test_metrics['top3']:.3f}, Top-5={test_metrics['top5']:.3f}, MRR={test_metrics['mrr']:.4f}\n"
-        f"Model and heads saved to: {MODEL_SAVE_DIR}"
+        f"Model saved to: {save_dir}"
     )
 
 

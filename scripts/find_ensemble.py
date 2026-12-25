@@ -3,20 +3,19 @@ import sys
 
 sys.dont_write_bytecode = True
 
-# --- PROJECT PATHS (script resides in scripts/, root one level up) ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
 for _p in (SCRIPT_DIR, BASE_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# --- PROJECT-LOCAL CACHES (BEFORE ML IMPORTS) ---
 os.environ["HF_HOME"] = os.path.join(BASE_DIR, "huggingface_cache")
 os.environ["TORCH_HOME"] = os.path.join(BASE_DIR, "torch_cache")
 os.environ["HF_HUB_OFFLINE"] = "1"
 
 import json
 import random
+import argparse
 import numpy as np
 import cv2
 import torch
@@ -28,33 +27,33 @@ from transformers import AutoImageProcessor, AutoProcessor, AutoModel
 
 from pack_dataset import (
     IMAGE_EXTS,
-    resolve_image_source,
-    read_container_index,
-    list_source_images,
-    open_pil_from_source,
+    build_gallery_manifest,
+    open_pil_from_gallery,
+    save_as_jpg_from_gallery,
     save_source_as_jpg,
+    close_bin_handles,
+)
+from model_registry import (
+    resolve_model_dir,
+    get_model_index_path,
+    get_checkpoint_sig,
+    sig_matches,
+    format_model_label,
 )
 
-# --- PATHS ---
 FACES_DIR = os.path.join(BASE_DIR, "dataset", "faces")
-BODY_DIR = os.path.join(BASE_DIR, "dataset", "bodys")
-BODY_BIN = os.path.join(BASE_DIR, "dataset", "bodys.bin")
+DATASET_DIR = os.path.join(BASE_DIR, "dataset")
+BODY_DIR = os.path.join(DATASET_DIR, "bodys")
 FACE_INPUT_DIR = os.path.join(BASE_DIR, "input_faces")
 FEATURES_DIR = os.path.join(BASE_DIR, "features")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output_matche", "ensemble")
 WEIGHTS_CACHE_JSON = os.path.join(FEATURES_DIR, "ensemble_weights.json")
 
-BASE_DINO_DIR = os.path.join(BASE_DIR, "models_base", "dinov3-vitb16")
-BASE_SIGLIP_DIR = os.path.join(BASE_DIR, "models_base", "siglip2-base")
-DINO_DIR = os.path.join(BASE_DIR, "models_trained", "dinov3_geom")
-SIGLIP_DIR = os.path.join(BASE_DIR, "models_trained", "siglip2_geom")
-
-# --- SETTINGS (SEED, VAL_RATIO, TEST_RATIO must match train_*.py) ---
 SEED = 42
 VAL_RATIO = 0.10
 TEST_RATIO = 0.10
-DEFAULT_W_DINO = 0.70    # Fallback weight if dataset/faces and ensemble_weights.json are absent
-TOP_K = 5                # Number of top matches per query face (_1.jpg ... _5.jpg)
+DEFAULT_W_DINO = 0.70
+TOP_K = 5
 BATCH_SIZE = 32
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 BICUBIC = getattr(getattr(Image, "Resampling", Image), "BICUBIC")
@@ -75,15 +74,16 @@ class ProjectionHead(nn.Module):
         return F.normalize(self.net(x), dim=-1)
 
 
-def build_pairs_safe(face_files, body_files):
+def build_pairs_safe(face_files, body_keys):
     face_map = {os.path.splitext(f)[0]: f for f in face_files}
-    body_map = {os.path.splitext(f)[0]: f for f in body_files}
+    # Match only against main (unprefixed) keys first
+    main_keys = [k for k in body_keys if "::" not in k]
+    body_map = {os.path.splitext(f)[0]: f for f in main_keys}
     common_stems = sorted(set(face_map.keys()) & set(body_map.keys()))
-
-    if common_stems and len(common_stems) >= min(len(face_files), len(body_files)) // 2:
+    if common_stems and len(common_stems) >= min(len(face_files), len(main_keys)) // 2:
         return [(face_map[k], body_map[k]) for k in common_stems]
-    if len(face_files) == len(body_files):
-        return list(zip(face_files, body_files))
+    if len(face_files) == len(main_keys) and len(main_keys) > 0:
+        return list(zip(face_files, main_keys))
     return []
 
 
@@ -104,12 +104,10 @@ def preprocess_pil(img, target_w=224, target_h=224, use_lab_clahe=False):
         l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
         arr = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
         img = Image.fromarray(arr)
-
     img = ImageOps.contain(img, (target_w, target_h), method=BICUBIC)
     dw = target_w - img.width
     dh = target_h - img.height
-    padding = (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2)
-    return ImageOps.expand(img, padding, fill=(128, 128, 128))
+    return ImageOps.expand(img, (dw // 2, dh // 2, dw - dw // 2, dh - dh // 2), fill=(128, 128, 128))
 
 
 def extract_dino_features(model, pixel_values):
@@ -152,105 +150,80 @@ def extract_siglip_features(vision_model, inputs):
 
 
 @torch.inference_mode()
-def embed_source(
-    source_type, source_path, files, container_index, model_type, backbone, processor, head,
-    target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, desc
-):
-    vectors = []
-    valid_names = []
-    batch = []
+def embed_items(keys, loader_fn, model_type, backbone, processor, head, target_w, target_h, use_lab_clahe, embed_dim, do_resize_false, desc):
+    vectors, valid_keys, batch = [], [], []
 
     def run_batch(b):
-        if do_resize_false:
-            inputs = processor(images=b, do_resize=False, return_tensors="pt").to(DEVICE)
-        else:
-            inputs = processor(images=b, return_tensors="pt").to(DEVICE)
+        inp = processor(images=b, do_resize=False, return_tensors="pt").to(DEVICE) if do_resize_false else processor(images=b, return_tensors="pt").to(DEVICE)
         with torch.autocast(device_type="cuda", enabled=(DEVICE == "cuda")):
-            if model_type == "dino":
-                base = extract_dino_features(backbone, inputs["pixel_values"])
-            else:
-                base = extract_siglip_features(backbone, inputs)
+            base = extract_dino_features(backbone, inp["pixel_values"]) if model_type == "dino" else extract_siglip_features(backbone, inp)
             vec = head(base.float())
         return vec.cpu().numpy()
 
-    bin_f = open(source_path, "rb") if source_type == "bin" else None
-    try:
-        for name in tqdm(files, desc=desc, unit="img"):
-            try:
-                pil_raw = open_pil_from_source(source_type, source_path, name, container_index, bin_f)
-                batch.append(preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe))
-                valid_names.append(name)
-            except Exception as e:
-                print(f"\nSkipping {name}: {e}")
-            if len(batch) >= BATCH_SIZE:
-                vectors.append(run_batch(batch))
-                batch.clear()
-        if batch:
+    for k in tqdm(keys, desc=desc, unit="img"):
+        try:
+            pil_raw = loader_fn(k)
+            batch.append(preprocess_pil(pil_raw, target_w, target_h, use_lab_clahe))
+            valid_keys.append(k)
+        except Exception as e:
+            print(f"\nSkipping {k}: {e}")
+        if len(batch) >= BATCH_SIZE:
             vectors.append(run_batch(batch))
-    finally:
-        if bin_f is not None:
-            bin_f.close()
+            batch.clear()
+    if batch:
+        vectors.append(run_batch(batch))
 
     if not vectors:
         return np.empty((0, embed_dim), dtype=np.float32), []
-    return np.vstack(vectors), valid_names
+    return np.vstack(vectors), valid_keys
 
 
-def get_ckpt_sig(heads_path):
-    return f"{os.path.getmtime(heads_path):.6f}_{os.path.getsize(heads_path)}"
-
-
-def run_model_pipeline(
-    trained_dir, base_fallback_dir, model_type, index_name,
-    body_source_type, body_source_path, body_index, raw_body_files,
-    need_eval, val_face_files, test_face_files, input_face_files
-):
-    heads_path = os.path.join(trained_dir, "projection_heads.pt")
+def run_model_pipeline(model_dir, model_id, model_type, all_keys, entry_map, need_eval, val_face_files, test_face_files, input_face_files):
+    heads_path = os.path.join(model_dir, "projection_heads.pt")
     if not os.path.isfile(heads_path):
         raise FileNotFoundError(f"Checkpoint not found: {heads_path}")
-
-    model_source = trained_dir if os.path.isfile(os.path.join(trained_dir, "config.json")) else base_fallback_dir
-    proc_source = trained_dir if os.path.isfile(os.path.join(trained_dir, "preprocessor_config.json")) else base_fallback_dir
-    if not os.path.isdir(model_source):
-        raise FileNotFoundError(f"Model not found: {model_source}")
 
     ckpt = torch.load(heads_path, map_location=DEVICE, weights_only=False)
     target_size = int(ckpt.get("target_size", 224))
     target_w = int(ckpt.get("target_w", target_size))
     target_h = int(ckpt.get("target_h", target_size))
-    default_clahe = False if model_type == "dino" else True
-    use_lab_clahe = bool(ckpt.get("use_lab_clahe", default_clahe))
+    use_lab_clahe = bool(ckpt.get("use_lab_clahe", False if model_type == "dino" else True))
     feature_dim = int(ckpt["feature_dim"])
     embed_dim = int(ckpt["embed_dim"])
     dropout = float(ckpt.get("dropout", 0.2))
     do_resize_false = (model_type == "dino" and (target_w != 224 or target_h != 224))
 
     os.makedirs(FEATURES_DIR, exist_ok=True)
-    index_path = os.path.join(FEATURES_DIR, index_name)
-    ckpt_sig = get_ckpt_sig(heads_path)
-    body_vectors = None
-    valid_bodies = raw_body_files
+    index_path = get_model_index_path(FEATURES_DIR, model_type, model_id)
+    ckpt_sig = get_checkpoint_sig(model_dir)
+    cached_map = {}
 
     if os.path.isfile(index_path):
         try:
             data = np.load(index_path, allow_pickle=False)
             cached_vecs = data["body_vectors"]
             cached_files = data["body_files"].tolist()
-            if str(data["ckpt_sig"].item()) == ckpt_sig and cached_files == raw_body_files and cached_vecs.shape[0] == len(cached_files):
-                print(f"[{model_type.upper()}] Loaded cached gallery index.")
-                body_vectors = cached_vecs
-                valid_bodies = cached_files
+            if sig_matches(str(data["ckpt_sig"].item()), model_dir) and cached_vecs.shape[0] == len(cached_files):
+                cached_map = {k: cached_vecs[i] for i, k in enumerate(cached_files)}
         except Exception:
-            pass
+            cached_map = {}
 
-    need_backbone = (body_vectors is None) or need_eval or bool(input_face_files)
+    missing_keys = [k for k in all_keys if k not in cached_map]
+    need_backbone = bool(missing_keys) or need_eval or bool(input_face_files)
+
+    body_vectors = None
+    valid_bodies = [k for k in all_keys if k in cached_map]
     val_vecs, val_names = (None, [])
     test_vecs, test_names = (None, [])
     input_vecs, valid_inputs = (None, [])
 
+    if not missing_keys and cached_map:
+        print(f"[{model_type.upper()}] Loaded cached gallery index ({len(valid_bodies)} images).")
+        body_vectors = np.vstack([cached_map[k] for k in valid_bodies]).astype(np.float32)
+
     if need_backbone:
-        processor = load_image_processor(proc_source)
-        full_model = AutoModel.from_pretrained(model_source, local_files_only=True)
+        processor = load_image_processor(model_dir)
+        full_model = AutoModel.from_pretrained(model_dir, local_files_only=True)
         backbone = (full_model if model_type == "dino" else getattr(full_model, "vision_model", full_model)).to(DEVICE).eval()
         if model_type != "dino":
             del full_model
@@ -262,38 +235,50 @@ def run_model_pipeline(
         head_face.eval()
         head_body.eval()
 
-        if body_vectors is None:
-            body_vectors, valid_bodies = embed_source(
-                body_source_type, body_source_path, raw_body_files, body_index,
-                model_type, backbone, processor, head_body,
-                target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
-                desc=f"Indexing gallery ({model_type.upper()})"
-            )
-            np.savez(
-                index_path,
-                body_vectors=body_vectors,
-                body_files=np.array(valid_bodies),
-                ckpt_sig=np.array(ckpt_sig),
-            )
+        if missing_keys:
+            handles = {}
+            try:
+                if cached_map:
+                    print(f"[{model_type.upper()}] Incremental indexing: {len(missing_keys)} new / {len(cached_map)} cached...")
+                new_vecs, valid_new = embed_items(
+                    missing_keys,
+                    lambda k: open_pil_from_gallery(k, entry_map, handles),
+                    model_type, backbone, processor, head_body,
+                    target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
+                    desc=f"Indexing gallery ({model_type.upper()})"
+                )
+                for i, k in enumerate(valid_new):
+                    cached_map[k] = new_vecs[i]
+            finally:
+                close_bin_handles(handles)
+
+            valid_bodies = [k for k in all_keys if k in cached_map]
+            body_vectors = np.vstack([cached_map[k] for k in valid_bodies]).astype(np.float32) if valid_bodies else np.empty((0, embed_dim), dtype=np.float32)
+            np.savez(index_path, body_vectors=body_vectors, body_files=np.array(valid_bodies), ckpt_sig=np.array(ckpt_sig))
+
+        def open_face(fn):
+            with Image.open(os.path.join(FACES_DIR, fn)) as im:
+                return im.convert("RGB")
+
+        def open_input(fn):
+            with Image.open(os.path.join(FACE_INPUT_DIR, fn)) as im:
+                return im.convert("RGB")
 
         if need_eval and val_face_files:
-            val_vecs, val_names = embed_source(
-                "dir", FACES_DIR, val_face_files, None,
-                model_type, backbone, processor, head_face,
+            val_vecs, val_names = embed_items(
+                val_face_files, open_face, model_type, backbone, processor, head_face,
                 target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
                 desc=f"Val faces ({model_type.upper()})"
             )
-            test_vecs, test_names = embed_source(
-                "dir", FACES_DIR, test_face_files, None,
-                model_type, backbone, processor, head_face,
+            test_vecs, test_names = embed_items(
+                test_face_files, open_face, model_type, backbone, processor, head_face,
                 target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
                 desc=f"Test faces ({model_type.upper()})"
             )
 
         if input_face_files:
-            input_vecs, valid_inputs = embed_source(
-                "dir", FACE_INPUT_DIR, input_face_files, None,
-                model_type, backbone, processor, head_face,
+            input_vecs, valid_inputs = embed_items(
+                input_face_files, open_input, model_type, backbone, processor, head_face,
                 target_w, target_h, use_lab_clahe, embed_dim, do_resize_false,
                 desc=f"Input faces ({model_type.upper()})"
             )
@@ -333,21 +318,26 @@ def calc_metrics(sim_matrix, target_indices):
 
 
 def main():
-    body_source_type, body_source_path = resolve_image_source(BODY_DIR, BODY_BIN)
-    if body_source_type is None:
-        raise FileNotFoundError(f"Neither {BODY_BIN} nor {BODY_DIR} found")
-    body_index = read_container_index(body_source_path) if body_source_type == "bin" else None
-    raw_body_files = list_source_images(body_source_type, body_source_path, body_index)
-    if not raw_body_files:
-        print("No images found in bodys.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dino-model", default="")
+    parser.add_argument("--siglip-model", default="")
+    args = parser.parse_args()
+
+    dino_req = args.dino_model or os.environ.get("DINO_MODEL_ID", "") or "official"
+    siglip_req = args.siglip_model or os.environ.get("SIGLIP_MODEL_ID", "") or "official"
+
+    dino_dir, dino_id = resolve_model_dir("dino", dino_req)
+    siglip_dir, siglip_id = resolve_model_dir("siglip", siglip_req)
+
+    if not os.path.isfile(os.path.join(dino_dir, "projection_heads.pt")) or not os.path.isfile(os.path.join(siglip_dir, "projection_heads.pt")):
+        raise FileNotFoundError("Both trained models required: DINOv3 and SigLIP2.")
+
+    all_keys, entry_map, loaded_bins = build_gallery_manifest(DATASET_DIR, BODY_DIR)
+    if not all_keys:
+        print("No gallery images found in dataset/*.bin or dataset/bodys/.")
         return
 
-    dino_heads = os.path.join(DINO_DIR, "projection_heads.pt")
-    siglip_heads = os.path.join(SIGLIP_DIR, "projection_heads.pt")
-    if not os.path.isfile(dino_heads) or not os.path.isfile(siglip_heads):
-        raise FileNotFoundError("Both trained models required: dinov3_geom and siglip2_geom.")
-
-    pair_sig = f"{get_ckpt_sig(dino_heads)}|{get_ckpt_sig(siglip_heads)}|{len(raw_body_files)}"
+    pair_sig = f"{get_checkpoint_sig(dino_dir)}|{get_checkpoint_sig(siglip_dir)}|{len(all_keys)}"
     cached_weights = None
     if os.path.isfile(WEIGHTS_CACHE_JSON):
         try:
@@ -360,12 +350,10 @@ def main():
 
     val_face_files, test_face_files = [], []
     face_to_body = {}
-    has_faces_dir = os.path.isdir(FACES_DIR)
-    need_eval = (cached_weights is None) and has_faces_dir
-
+    need_eval = (cached_weights is None) and os.path.isdir(FACES_DIR)
     if need_eval:
         raw_face_files = sorted(f for f in os.listdir(FACES_DIR) if f.lower().endswith(IMAGE_EXTS))
-        pairs = build_pairs_safe(raw_face_files, raw_body_files)
+        pairs = build_pairs_safe(raw_face_files, all_keys)
         if len(pairs) >= 20:
             face_to_body = dict(pairs)
             all_face_files = [p[0] for p in pairs]
@@ -384,17 +372,13 @@ def main():
         if os.path.isdir(FACE_INPUT_DIR) else []
     )
 
-    print(f"Device: {DEVICE.upper()} | Gallery: {body_source_path}")
-    dino = run_model_pipeline(
-        DINO_DIR, BASE_DINO_DIR, "dino", "body_index_dinov3_v2.npz",
-        body_source_type, body_source_path, body_index, raw_body_files,
-        need_eval, val_face_files, test_face_files, input_face_files
-    )
-    siglip = run_model_pipeline(
-        SIGLIP_DIR, BASE_SIGLIP_DIR, "siglip", "body_index_siglip2_v2.npz",
-        body_source_type, body_source_path, body_index, raw_body_files,
-        need_eval, val_face_files, test_face_files, input_face_files
-    )
+    bins_txt = ", ".join(f"{b['name']} ({b['count']})" for b in loaded_bins)
+    print(f"Device: {DEVICE.upper()}")
+    print(f"Models: DINOv3={format_model_label('dino', dino_id)} | SigLIP2={format_model_label('siglip', siglip_id)}")
+    print(f"Loaded bins: {bins_txt}")
+
+    dino = run_model_pipeline(dino_dir, dino_id, "dino", all_keys, entry_map, need_eval, val_face_files, test_face_files, input_face_files)
+    siglip = run_model_pipeline(siglip_dir, siglip_id, "siglip", all_keys, entry_map, need_eval, val_face_files, test_face_files, input_face_files)
 
     sig_body_map = {name: idx for idx, name in enumerate(siglip["valid_bodies"])}
     common_bodies = [name for name in dino["valid_bodies"] if name in sig_body_map]
@@ -443,12 +427,13 @@ def main():
         print("\n--- TEST COMPARISON ---")
         print(f"DINOv3 only   : Top-1={m_dino_test['top1']:.4f} | Top-3={m_dino_test['top3']:.4f} | Top-5={m_dino_test['top5']:.4f} | MRR={m_dino_test['mrr']:.4f}")
         print(f"SigLIP2 only  : Top-1={m_sig_test['top1']:.4f} | Top-3={m_sig_test['top3']:.4f} | Top-5={m_sig_test['top5']:.4f} | MRR={m_sig_test['mrr']:.4f}")
-        print(f"Ensemble (w_dino={best_w:.2f}, w_siglip={1-best_w:.2f}, tuned on VAL):")
+        print(f"Ensemble (w_dino={best_w:.2f}, w_siglip={1-best_w:.2f}):")
         print(f"              : Top-1={m_ens_test['top1']:.4f} | Top-3={m_ens_test['top3']:.4f} | Top-5={m_ens_test['top5']:.4f} | MRR={m_ens_test['mrr']:.4f}")
 
-        os.makedirs(FEATURES_DIR, exist_ok=True)
-        with open(WEIGHTS_CACHE_JSON, "w", encoding="utf-8") as fp:
-            json.dump({"w_dino": best_w, "pair_sig": pair_sig, "test_metrics": m_ens_test}, fp, indent=2)
+        if dino_id == "official" and siglip_id == "official":
+            os.makedirs(FEATURES_DIR, exist_ok=True)
+            with open(WEIGHTS_CACHE_JSON, "w", encoding="utf-8") as fp:
+                json.dump({"w_dino": best_w, "pair_sig": pair_sig, "test_metrics": m_ens_test}, fp, indent=2)
     else:
         best_w = DEFAULT_W_DINO
         print(f"\nVAL calibration skipped — using default weight: w_dino={best_w:.2f}, w_siglip={1-best_w:.2f}")
@@ -472,8 +457,8 @@ def main():
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     used_stems = set()
+    handles = {}
 
-    bin_f = open(body_source_path, "rb") if body_source_type == "bin" else None
     try:
         for i, face_name in enumerate(tqdm(common_inputs, desc="Saving to output_matche\\ensemble", unit="img")):
             stem, ext = os.path.splitext(face_name)
@@ -481,18 +466,12 @@ def main():
             used_stems.add(base_stem)
 
             save_source_as_jpg("dir", FACE_INPUT_DIR, face_name, os.path.join(OUTPUT_DIR, f"{base_stem}_0.jpg"))
-
             top = np.argsort(sim_total[i])[::-1][:min(TOP_K, len(common_bodies))]
             for rank, idx in enumerate(top, 1):
-                body_name = common_bodies[idx]
-                save_source_as_jpg(
-                    body_source_type, body_source_path, body_name,
-                    os.path.join(OUTPUT_DIR, f"{base_stem}_{rank}.jpg"),
-                    body_index, bin_f
-                )
+                bkey = common_bodies[idx]
+                save_as_jpg_from_gallery(bkey, os.path.join(OUTPUT_DIR, f"{base_stem}_{rank}.jpg"), entry_map, handles)
     finally:
-        if bin_f is not None:
-            bin_f.close()
+        close_bin_handles(handles)
 
     print(f"\n[OK] Done! Files saved to: {OUTPUT_DIR}")
 

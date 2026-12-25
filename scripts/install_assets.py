@@ -27,6 +27,7 @@ SEARCH_DIRS = [
     "features",
     "models_trained/dinov3_geom",
     "models_trained/siglip2_geom",
+    "models_custom",
     "output_matche/DINOv3",
     "output_matche/SigLIP2",
     "output_matche/ensemble",
@@ -35,8 +36,8 @@ SEARCH_DIRS = [
 TRAIN_DIRS = [
     "dataset/faces",
     "dataset/bodys",
-    "models_base/dinov3-vitb16",
-    "models_base/siglip2-base",
+    "models_custom/dinov3_geom",
+    "models_custom/siglip2_geom",
 ]
 
 
@@ -82,33 +83,6 @@ def download_user_hf(hf_repo: str, token: str | None) -> str | None:
         return token
 
 
-def download_base_models(token: str | None):
-    siglip_dir = ROOT / "models_base" / "siglip2-base"
-    if not (siglip_dir / "config.json").is_file():
-        print(f"\n[HF] Downloading {BASE_SIGLIP_REPO}...")
-        snapshot_download(repo_id=BASE_SIGLIP_REPO, local_dir=str(siglip_dir), token=token or None)
-        print("[OK] siglip2-base ready.")
-    else:
-        print("[SKIP] models_base/siglip2-base already exists.")
-
-    dino_dir = ROOT / "models_base" / "dinov3-vitb16"
-    if not (dino_dir / "config.json").is_file():
-        print(f"\n[HF] Downloading {BASE_DINO_REPO} (gated Meta repo)...")
-        tok = token or os.environ.get("HF_TOKEN") or ""
-        if not tok:
-            tok = input("Enter HF_TOKEN with approved access to facebook/dinov3-vitb16 (or Enter to skip): ").strip()
-        if not tok:
-            print("[SKIP] Skipped dinov3-vitb16 (no HF token).")
-            return
-        try:
-            snapshot_download(repo_id=BASE_DINO_REPO, local_dir=str(dino_dir), token=tok)
-            print("[OK] dinov3-vitb16 ready.")
-        except Exception as e:
-            print(f"[WARN] Could not download dinov3-vitb16: {e}")
-    else:
-        print("[SKIP] models_base/dinov3-vitb16 already exists.")
-
-
 def download_dataset_bin(dataset_repo: str, token: str | None) -> str | None:
     dst = ROOT / "dataset" / "bodys.bin"
     if not dataset_repo:
@@ -147,9 +121,38 @@ def download_dataset_bin(dataset_repo: str, token: str | None) -> str | None:
         return token
 
 
+def download_base_models_author_only(token: str | None):
+    """Author-only helper (not invoked by setup.bat)."""
+    siglip_dir = ROOT / "models_base" / "siglip2-base"
+    if not (siglip_dir / "config.json").is_file():
+        print(f"\n[HF] Downloading {BASE_SIGLIP_REPO}...")
+        snapshot_download(repo_id=BASE_SIGLIP_REPO, local_dir=str(siglip_dir), token=token or None)
+        print("[OK] siglip2-base ready.")
+    else:
+        print("[SKIP] models_base/siglip2-base already exists.")
+
+    dino_dir = ROOT / "models_base" / "dinov3-vitb16"
+    if not (dino_dir / "config.json").is_file():
+        print(f"\n[HF] Downloading {BASE_DINO_REPO} (gated Meta repo)...")
+        tok = token or os.environ.get("HF_TOKEN") or ""
+        if not tok:
+            tok = input("Enter HF_TOKEN with approved access to facebook/dinov3-vitb16 (or Enter to skip): ").strip()
+        if not tok:
+            print("[SKIP] Skipped dinov3-vitb16 (no HF token).")
+            return
+        try:
+            snapshot_download(repo_id=BASE_DINO_REPO, local_dir=str(dino_dir), token=tok)
+            print("[OK] dinov3-vitb16 ready.")
+        except Exception as e:
+            print(f"[WARN] Could not download dinov3-vitb16: {e}")
+    else:
+        print("[SKIP] models_base/dinov3-vitb16 already exists.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["search", "train", "update"], default="search")
+    parser.add_argument("--author-base", action="store_true", help="Author only: also download models_base/")
     parser.add_argument("--hf-repo", default=HF_USER_REPO)
     parser.add_argument("--hf-dataset-repo", default=HF_DATASET_REPO)
     parser.add_argument("--hf-token", default=os.environ.get("HF_TOKEN", ""))
@@ -164,10 +167,12 @@ def main():
     tok = download_user_hf(args.hf_repo, tok)
     tok = download_dataset_bin(args.hf_dataset_repo, tok)
 
-    if need_train:
-        download_base_models(tok)
+    if args.author_base:
+        download_base_models_author_only(tok)
 
     print("\n[OK] Asset setup finished.")
+    if need_train and not args.author_base:
+        print("Note: Custom training uses models_trained/ as starting point and saves to models_custom/.")
 
 
 if __name__ == "__main__":
