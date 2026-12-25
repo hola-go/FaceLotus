@@ -149,3 +149,25 @@ FaceLotus/
 ├── run_WebUI.bat            # Launch WebUI in browser
 ├── LICENSE                  # MIT License (source code only)
 └── README.md
+```
+
+---
+
+## Licenses
+
+Source code in this repository is licensed under the **[MIT License](LICENSE)**. This license does **not** cover third-party model weights or dataset imagery:
+
+- **DINOv3** (`facebook/dinov3-vitb16-pretrain-lvd1689m`) — Meta DINOv3 License
+- **SigLIP 2** (`google/siglip2-base-patch16-224`) — Apache-2.0
+- **`dataset/bodys.bin`** — excluded from the MIT code license; provided separately on Hugging Face.
+
+---
+
+## Scientific Note
+
+> [!NOTE]
+> *Empirical studies and current scientific literature have **not confirmed** any reliable correlation or causal correspondence between human facial morphology and intimate ("lotus") anatomy. Individual anatomical traits vary widely and independently of facial appearance, and no machine-learning model or embedding similarity search can validly predict one from the other.*
+
+<div align="center">
+<sub>FaceLotus · Local Experimental Project · No Cloud Uploads · 18+</sub>
+</div>
